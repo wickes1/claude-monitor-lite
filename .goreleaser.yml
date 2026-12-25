@@ -49,8 +49,9 @@ homebrew_casks:
     description: "Lightweight menu bar monitor for Claude and GitHub Copilot usage"
     license: MIT
     hooks:
-      post:
-        # Steps form (GoReleaser >= 2.19): Homebrew deprecated the Ruby `postflight do` block that `install` writes.
+      # Before the binary is linked, not after: the status line runs it every few seconds, and a run
+      # between the two would meet the quarantined file and a Gatekeeper dialog.
+      pre:
         install_steps: |
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/claude-monitor-lite"]
