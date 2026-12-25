@@ -15,14 +15,12 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X main.version={{.Version}}
+      - -s -w
     flags:
       - -trimpath
 
 archives:
-  - formats:
-      - tar.gz
-    name_template: >-
+  - name_template: >-
       {{ .ProjectName }}_
       {{- title .Os }}_
       {{- if eq .Arch "amd64" }}x86_64
@@ -35,9 +33,6 @@ changelog:
 checksum:
   name_template: 'checksums.txt'
 
-snapshot:
-  version_template: "{{ incpatch .Version }}-next"
-
 homebrew_casks:
   - repository:
       owner: wickes1
@@ -46,7 +41,6 @@ homebrew_casks:
       git:
         url: git@github.com:wickes1/homebrew-tap.git
         private_key: "{{ .Env.TAP_DEPLOY_KEY }}"
-    directory: Casks
     homepage: https://github.com/wickes1/claude-monitor-lite
     description: "Lightweight menu bar monitor for Claude and GitHub Copilot usage"
     license: MIT
@@ -57,3 +51,7 @@ homebrew_casks:
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/claude-monitor-lite"]
           end
+    zap:
+      trash:
+        - ~/.claude-monitor-lite*
+        - ~/Library/LaunchAgents/io.github.wickes1.claude-monitor-lite.plist

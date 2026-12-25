@@ -37,8 +37,8 @@ type monitor struct {
 	headItem *systray.MenuItem
 	// rowItems is a fixed pool of menu items for the usage rows; item i shows
 	// row i and the rest stay hidden. A pool because the rows are only known
-	// once usage arrives, while systray can only append items — a row added
-	// later would land below Quit.
+	// once usage arrives, while systray can only add items at the end — a row
+	// added later would land below Quit.
 	rowItems []*systray.MenuItem
 
 	// The update worker's view of the two usage sources. Touched only by the
@@ -70,8 +70,8 @@ type monitor struct {
 
 var (
 	// monitors holds one monitor per watched profile, in menu order. Set once
-	// in onReady: systray can only append menu items, so the profiles are
-	// fixed for the life of the process, and add/remove restart it.
+	// in onReady: systray can only add menu items at the end, so the profiles
+	// are fixed for the life of the process, and add/remove restart it.
 	monitors []*monitor
 
 	// displayMu guards appConfig and every monitor's display state, and
@@ -166,7 +166,7 @@ func (m *monitor) updateStats() time.Duration {
 		if rl, ok := errors.AsType[*RateLimitError](err); ok {
 			m.consecutiveRateLimits++
 			failures = m.consecutiveRateLimits
-			delay = nextPollDelay(refreshInterval, maxBackoffInterval, m.consecutiveRateLimits, rl.RetryAfter)
+			delay = nextPollDelay(m.consecutiveRateLimits, rl.RetryAfter)
 		} else {
 			m.consecutiveRateLimits = 0
 			m.consecutiveErrors++

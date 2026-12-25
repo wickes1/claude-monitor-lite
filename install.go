@@ -11,6 +11,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,48 +24,9 @@ import (
 const launchAgentLabel = "io.github.wickes1.claude-monitor-lite"
 
 // launchAgentPath returns ~/Library/LaunchAgents/<label>.plist.
-func launchAgentPath() (string, error) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(homeDir, "Library", "LaunchAgents", launchAgentLabel+".plist"), nil
-}
-
-// resolveBinaryPath returns the absolute path to embed in the LaunchAgent.
-// It prefers the PATH entry — but only when that entry is the SAME file we are
-// running. A Homebrew install and its version-independent `/opt/homebrew/bin`
-// symlink share an inode, so the symlink still wins and the plist survives a
-// `brew upgrade` that bumps the Caskroom version directory. But a freshly-built
-// ./claude-monitor-lite run while an OLDER brew copy is first on PATH has a
-// different inode — there we honor the binary the user actually invoked instead
-// of silently wiring up the stale copy. os.Executable() is also the fallback
-// for `go install` users and any non-PATH invocation.
-func resolveBinaryPath() (string, error) {
-	self, selfErr := os.Executable()
-	if p, err := exec.LookPath("claude-monitor-lite"); err == nil {
-		if abs, absErr := filepath.Abs(p); absErr == nil {
-			if selfErr != nil {
-				return abs, nil
-			}
-			if pathInfo, e1 := os.Stat(abs); e1 == nil {
-				if selfInfo, e2 := os.Stat(self); e2 == nil && os.SameFile(pathInfo, selfInfo) {
-					return abs, nil
-				}
-			}
-		}
-	}
-	if selfErr != nil {
-		return "", selfErr
-	}
-	return self, nil
-}
-
-// xmlEscape escapes the three XML metacharacters that can appear in a file
-// path (an ampersand or angle bracket in a home directory name would
-// otherwise produce a malformed plist).
-func xmlEscape(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+func launchAgentPath() string {
+	homeDir, _ := os.UserHomeDir() // main has checked it
+	return filepath.Join(homeDir, "Library", "LaunchAgents", launchAgentLabel+".plist")
 }
 
 // renderLaunchAgent builds the plist XML for binaryPath. Pure function so it
@@ -98,12 +60,12 @@ func renderLaunchAgent(binaryPath string) string {
 	<true/>
 </dict>
 </plist>
-`, xmlEscape(launchAgentLabel), xmlEscape(binaryPath))
+`, launchAgentLabel, html.EscapeString(binaryPath))
 }
 
 // serviceTarget returns the launchctl service target gui/<uid>/<label>.
 func serviceTarget() string {
-	return fmt.Sprintf("gui/%s/%s", strconv.Itoa(os.Getuid()), launchAgentLabel)
+	return domainTarget() + "/" + launchAgentLabel
 }
 
 // domainTarget returns the launchctl domain target gui/<uid>.
@@ -118,16 +80,14 @@ func handleInstall() {
 		fatalf("Do not run install with sudo — LaunchAgents are per-user. Run as your normal user.")
 	}
 
-	binPath, err := resolveBinaryPath()
+	// macOS reports the path the program was started by, so for a Homebrew
+	// install this is the /opt/homebrew/bin symlink, which survives an upgrade.
+	binPath, err := os.Executable()
 	if err != nil {
 		fatalf("Failed to resolve binary path: %v", err)
 	}
 
-	plistPath, err := launchAgentPath()
-	if err != nil {
-		fatalf("Failed to resolve LaunchAgents path: %v", err)
-	}
-
+	plistPath := launchAgentPath()
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0755); err != nil {
 		fatalf("Failed to create LaunchAgents directory: %v", err)
 	}
@@ -170,10 +130,7 @@ func handleUninstall() {
 		fatalf("Do not run uninstall with sudo — LaunchAgents are per-user. Run as your normal user.")
 	}
 
-	plistPath, err := launchAgentPath()
-	if err != nil {
-		fatalf("Failed to resolve LaunchAgents path: %v", err)
-	}
+	plistPath := launchAgentPath()
 
 	// Unregister first, then remove the plist. A "not loaded" error is benign
 	// (nothing was registered); any other failure means the job is still

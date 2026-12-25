@@ -106,7 +106,7 @@ Your own status line command keeps running unchanged, and `settings.json` is fir
 
 ## Your login stays yours
 
-- **Reads** Claude Code's login from where Claude Code keeps it (the Keychain on macOS), and holds it in memory only. For a Copilot account it asks `gh auth token` instead.
+- **Reads** Claude Code's login from where Claude Code keeps it (the Keychain), and holds it in memory only. For a Copilot account it asks `gh auth token` instead.
 - **Sends** it to the usage endpoint Claude Code itself uses, as `claude-monitor-lite/<version>`, and nowhere else. A Copilot login goes only to the GitHub endpoint Copilot's own clients use.
 - **Transcripts** are read for their token counts only, and nothing from them leaves the computer.
 - **Never** stores a token, refreshes one, or writes to the credential store. Renewing it from outside could sign Claude Code out, so an account you have not used for some hours shows `Waiting for Claude Code` with its last reading until Claude Code runs there again.
@@ -175,9 +175,8 @@ brew upgrade --cask claude-monitor-lite && claude-monitor-lite install
 # uninstall; the first two lines undo live updates, the second once per added account
 claude-monitor-lite statusline uninstall
 CLAUDE_CONFIG_DIR=~/.claude-work claude-monitor-lite statusline uninstall
-claude-monitor-lite uninstall              # also stops the monitor
-brew uninstall --cask claude-monitor-lite
-rm ~/.claude-monitor-lite* ~/.claude/settings.json.claude-monitor-lite.bak
+claude-monitor-lite uninstall                        # also stops the monitor
+brew uninstall --zap --cask claude-monitor-lite      # zap: settings, log and caches too
 ```
 
 </details>

@@ -21,22 +21,13 @@ func daemonize() {
 		return
 	}
 
-	// Get the executable path
 	executable, err := os.Executable()
 	if err != nil {
 		fatalf("Failed to get executable path: %v", err)
 	}
-
-	// Start a new process in background
+	// Its output goes nowhere: the child logs to a file of its own.
 	cmd := exec.Command(executable)
 	cmd.Env = append(os.Environ(), "CLAUDE_MONITOR_DAEMON=1")
-
-	// Detach from terminal (don't inherit stdin/stdout/stderr)
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
-	// Start the background process
 	if err := cmd.Start(); err != nil {
 		fatalf("Failed to start background process: %v", err)
 	}

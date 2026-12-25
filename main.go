@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"slices"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,8 +30,12 @@ const (
 	logFilePermissions = 0600 // Owner read/write only (may contain error bodies)
 )
 
-// version is set via ldflags at build time (e.g., -X main.version=v1.0.0)
-var version = "dev"
+// version is the git tag Go stamps into the binary, in a release and for
+// `go install` alike.
+var version = func() string {
+	info, _ := debug.ReadBuildInfo()
+	return strings.TrimPrefix(info.Main.Version, "v")
+}()
 
 // githubURL is the project repository, opened from the About window.
 const githubURL = "https://github.com/wickes1/claude-monitor-lite"
@@ -164,7 +168,7 @@ func main() {
 	// Every dotfile path hangs off the home directory; without it they would
 	// silently resolve relative to the working directory.
 	if _, err := os.UserHomeDir(); err != nil {
-		log.Fatal("Failed to get home directory:", err)
+		log.Fatalf("Failed to get home directory: %v", err)
 	}
 	pidFile = monitorFile(".pid")
 
@@ -316,21 +320,13 @@ func handleStatusDisplay() {
 }
 
 func handleStart() {
-	if os.Getenv("CLAUDE_MONITOR_DAEMON") != "1" {
-		if isRunning() {
-			fmt.Println("Claude Monitor Lite is already running.")
-			fmt.Println("Use 'claude-monitor-lite stop' to stop it first.")
-			os.Exit(1)
-		}
-	}
-
 	daemonize()
 
 	// We are now the detached daemon child — route logs to a file.
 	setupDaemonLogging()
 
 	if err := createPIDFile(); err != nil {
-		log.Fatal("Failed to create PID file:", err)
+		log.Fatalf("Failed to create PID file: %v", err)
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -399,7 +395,7 @@ func handleProfileAdd(args []string) {
 		p = profileArg("add", args)
 		loadConfig()
 	}
-	if slices.Contains(appConfig.Profiles, p.key()) {
+	if !appConfig.watch(p.key()) {
 		fmt.Printf("✓ Already watching %s.\n", p)
 		return
 	}
@@ -407,7 +403,6 @@ func handleProfileAdd(args []string) {
 		checkEnvironment(p)
 	}
 
-	appConfig.watch(p.key())
 	saveProfiles()
 	fmt.Printf("✓ Watching %s.\n", p)
 	if stopForRestart() {
@@ -718,38 +713,21 @@ func classifyUpdate(err error, consecutiveCount int, haveCache bool) updateActio
 	return actionShowError
 }
 
-// nextPollDelay returns the base interval normally, and on consecutive
-// rate-limited (429) polls backs off exponentially from base toward max.
-// rateLimitFailures is the count of consecutive 429s including this one
-// (0 = not rate-limited). A usable server Retry-After (>0) overrides only
-// upward — we never poll sooner than told.
-func nextPollDelay(base, max time.Duration, rateLimitFailures int, retryAfter time.Duration) time.Duration {
-	if rateLimitFailures <= 0 {
-		return base
+// nextPollDelay returns the wait before the next poll: refreshInterval, or
+// maxBackoffInterval from the second 429 in a row on. rateLimitFailures is the
+// count of consecutive 429s including this one (0 = not rate-limited). A longer
+// server Retry-After wins.
+func nextPollDelay(rateLimitFailures int, retryAfter time.Duration) time.Duration {
+	delay := refreshInterval
+	if rateLimitFailures > 1 {
+		delay = maxBackoffInterval
 	}
-	d := base
-	for i := 1; i < rateLimitFailures && d < max; i++ {
-		d *= 2
-	}
-	if d > max {
-		d = max
-	}
-	if retryAfter > d {
-		d = retryAfter
-	}
-	return d
+	return max(delay, retryAfter)
 }
 
-// pollJitterFraction is how far withJitter may spread a delay, as a fraction
-// of the delay itself (0.10 = ±10%).
-const pollJitterFraction = 0.10
-
-// withJitter spreads a delay by ±10% so monitors polling the same account don't
-// beat in lockstep.
+// withJitter adds up to 10% to a delay so monitors polling the same account
+// don't beat in lockstep. It never shortens one: a poll sooner than Retry-After
+// asked for would be refused.
 func withJitter(d time.Duration) time.Duration {
-	if d <= 0 {
-		return d
-	}
-	delta := (rand.Float64()*2 - 1) * pollJitterFraction * float64(d)
-	return d + time.Duration(delta)
+	return d + rand.N(d/10)
 }

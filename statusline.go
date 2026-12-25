@@ -16,6 +16,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -424,127 +426,82 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// jsonField is one member of a JSON object, kept in document order so
-// rewriting a user's settings.json does not reshuffle it.
-type jsonField struct {
-	key   string
-	value json.RawMessage
-}
-
-func parseObject(data []byte) ([]jsonField, error) {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := dec.Token(); err != nil {
+// setMember returns a JSON object with one member replaced, added at the end,
+// or left out if value is nil. The other members keep their order and their
+// spelling, so a user's settings.json is not reshuffled.
+func setMember(object jsontext.Value, key string, value jsontext.Value) (jsontext.Value, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(object), jsontext.AllowDuplicateNames(true))
+	if _, err := dec.ReadToken(); err != nil { // the opening brace
 		return nil, err
-	} else if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return nil, errors.New("not a JSON object")
 	}
-	var fields []jsonField
-	for dec.More() {
-		tok, err := dec.Token()
+	var members [][]byte
+	add := func(name, value []byte) {
+		if value != nil {
+			members = append(members, slices.Concat(name, []byte(":"), value))
+		}
+	}
+	quoted, _ := jsontext.AppendQuote(nil, key)
+	for dec.PeekKind() == jsontext.KindString {
+		name, err := dec.ReadValue()
 		if err != nil {
 			return nil, err
 		}
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return nil, err
-		}
-		fields = append(fields, jsonField{key: tok.(string), value: value})
-	}
-	if _, err := dec.Token(); err != nil {
-		return nil, err
-	}
-	return fields, nil
-}
-
-// renderObject writes fields back as compact JSON; callers indent the whole
-// document once at the end.
-func renderObject(fields []jsonField) ([]byte, error) {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	for i, f := range fields {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		key, err := marshalNoEscape(f.key)
+		name = name.Clone() // the next read reuses its memory
+		member, err := dec.ReadValue()
 		if err != nil {
 			return nil, err
 		}
-		b.Write(key)
-		b.WriteByte(':')
-		if err := json.Compact(&b, f.value); err != nil {
-			return nil, err
+		if bytes.Equal(name, quoted) {
+			member, value = value, nil
 		}
+		add(name, member)
 	}
-	b.WriteByte('}')
-	return b.Bytes(), nil
+	add(quoted, value)
+	out := jsontext.Value(slices.Concat([]byte("{"), bytes.Join(members, []byte(",")), []byte("}")))
+	err := out.Indent(jsontext.WithIndent("  "))
+	return out, err
 }
 
-// marshalNoEscape is json.Marshal without HTML escaping, so a command such as
-// `2>/dev/null` stays readable in settings.json instead of becoming >.
-func marshalNoEscape(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
+// parseStatusLine returns the statusLine object of settings.json, an empty one
+// if there is none, and its command.
+func parseStatusLine(settings []byte) (statusLine jsontext.Value, command string, err error) {
+	var s struct {
+		StatusLine jsontext.Value `json:"statusLine"`
 	}
-	return bytes.TrimRight(b.Bytes(), "\n"), nil
+	if err := jsonv2.Unmarshal(settings, &s, jsontext.AllowDuplicateNames(true)); err != nil {
+		return nil, "", fmt.Errorf("settings.json: %w", err)
+	}
+	if s.StatusLine == nil {
+		return jsontext.Value("{}"), "", nil
+	}
+	var line struct {
+		Command string `json:"command"`
+	}
+	if err := jsonv2.Unmarshal(s.StatusLine, &line, jsontext.AllowDuplicateNames(true)); err != nil {
+		return nil, "", fmt.Errorf("settings.json statusLine: %w", err)
+	}
+	return s.StatusLine, line.Command, nil
 }
 
-func getField(fields []jsonField, key string) (json.RawMessage, bool) {
-	for _, f := range fields {
-		if f.key == key {
-			return f.value, true
-		}
-	}
-	return nil, false
-}
-
-func setField(fields []jsonField, key string, value json.RawMessage) []jsonField {
-	for i := range fields {
-		if fields[i].key == key {
-			fields[i].value = value
-			return fields
-		}
-	}
-	return append(fields, jsonField{key: key, value: value})
-}
-
-func deleteField(fields []jsonField, key string) []jsonField {
-	out := fields[:0]
-	for _, f := range fields {
-		if f.key != key {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-func renderSettings(fields []jsonField) ([]byte, error) {
-	compact, err := renderObject(fields)
+// setStatusLineCommand returns settings with command as its status line's.
+func setStatusLineCommand(settings, statusLine jsontext.Value, command string) ([]byte, error) {
+	quoted, err := jsontext.AppendQuote(nil, command)
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
-	if err := json.Indent(&out, compact, "", "  "); err != nil {
+	if statusLine, err = setMember(statusLine, "type", jsontext.Value(`"command"`)); err != nil {
 		return nil, err
 	}
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	if statusLine, err = setMember(statusLine, "command", quoted); err != nil {
+		return nil, err
+	}
+	return setSetting(settings, statusLine)
 }
 
-// statusLineCommand returns the command of a statusLine object ("" if none).
-func statusLineCommand(statusLine []jsonField) (string, error) {
-	raw, ok := getField(statusLine, "command")
-	if !ok {
-		return "", nil
-	}
-	var command string
-	err := json.Unmarshal(raw, &command)
-	return command, err
+// setSetting returns settings with its statusLine replaced, or removed if nil.
+func setSetting(settings, statusLine jsontext.Value) ([]byte, error) {
+	out, err := setMember(settings, "statusLine", statusLine)
+	return append(out, '\n'), err
 }
 
 // installStatusLineSettings points settings.json's status line at feed and
@@ -553,34 +510,15 @@ func statusLineCommand(statusLine []jsonField) (string, error) {
 // recorded at first install is never overwritten with our own command.
 // Every other statusLine key (refreshInterval, padding) is kept.
 func installStatusLineSettings(settings []byte, feed string) (out []byte, original string, already bool, err error) {
-	fields, err := parseObject(settings)
-	if err != nil {
-		return nil, "", false, fmt.Errorf("settings.json: %w", err)
+	if len(bytes.TrimSpace(settings)) == 0 {
+		settings = []byte("{}")
 	}
-	var statusLine []jsonField
-	if raw, ok := getField(fields, "statusLine"); ok {
-		if statusLine, err = parseObject(raw); err != nil {
-			return nil, "", false, fmt.Errorf("settings.json statusLine: %w", err)
-		}
-	}
-	if original, err = statusLineCommand(statusLine); err != nil {
-		return nil, "", false, fmt.Errorf("settings.json statusLine.command: %w", err)
-	}
-	already = original == feed || isStatusLineFeed(original)
-
-	feedJSON, err := marshalNoEscape(feed)
+	statusLine, original, err := parseStatusLine(settings)
 	if err != nil {
 		return nil, "", false, err
 	}
-	statusLine = setField(statusLine, "type", json.RawMessage(`"command"`))
-	statusLine = setField(statusLine, "command", feedJSON)
-	rendered, err := renderObject(statusLine)
-	if err != nil {
-		return nil, "", false, err
-	}
-	fields = setField(fields, "statusLine", rendered)
-	out, err = renderSettings(fields)
-	return out, original, already, err
+	out, err = setStatusLineCommand(settings, statusLine, feed)
+	return out, original, original == feed || isStatusLineFeed(original), err
 }
 
 // uninstallStatusLineSettings restores original as the status line command,
@@ -588,38 +526,21 @@ func installStatusLineSettings(settings []byte, feed string) (out []byte, origin
 // (ours=false) when the status line is no longer our feed — the user has
 // since pointed it elsewhere, and restoring would clobber that.
 func uninstallStatusLineSettings(settings []byte, original, feed string) (out []byte, ours bool, err error) {
-	fields, err := parseObject(settings)
-	if err != nil {
-		return nil, false, fmt.Errorf("settings.json: %w", err)
-	}
-	raw, ok := getField(fields, "statusLine")
-	if !ok {
+	if len(bytes.TrimSpace(settings)) == 0 {
 		return settings, false, nil
 	}
-	statusLine, err := parseObject(raw)
+	statusLine, command, err := parseStatusLine(settings)
 	if err != nil {
-		return nil, false, fmt.Errorf("settings.json statusLine: %w", err)
+		return nil, false, err
 	}
-	command, err := statusLineCommand(statusLine)
-	if err != nil || (command != feed && !isStatusLineFeed(command)) {
+	if command != feed && !isStatusLineFeed(command) {
 		return settings, false, nil
 	}
-
 	if original == "" {
-		fields = deleteField(fields, "statusLine")
+		out, err = setSetting(settings, nil)
 	} else {
-		originalJSON, err := marshalNoEscape(original)
-		if err != nil {
-			return nil, false, err
-		}
-		statusLine = setField(statusLine, "command", originalJSON)
-		rendered, err := renderObject(statusLine)
-		if err != nil {
-			return nil, false, err
-		}
-		fields = setField(fields, "statusLine", rendered)
+		out, err = setStatusLineCommand(settings, statusLine, original)
 	}
-	out, err = renderSettings(fields)
 	return out, true, err
 }
 
@@ -668,7 +589,7 @@ func handleStatusLine(args []string) {
 
 // currentFeedCommand is the feed command for this binary and profile.
 func currentFeedCommand(p profile) string {
-	binPath, err := resolveBinaryPath()
+	binPath, err := os.Executable()
 	if err != nil {
 		fatalf("Failed to resolve binary path: %v", err)
 	}
