@@ -9,6 +9,10 @@ before:
 builds:
   - env:
       - CGO_ENABLED=1
+      # Go 1.27's own minimum; by default the C parts need the macOS of the build machine. Set as flags
+      # because Go's build cache does not notice MACOSX_DEPLOYMENT_TARGET.
+      - CGO_CFLAGS=-O2 -mmacosx-version-min=13.0
+      - CGO_LDFLAGS=-mmacosx-version-min=13.0
     goos:
       - darwin
     goarch:
