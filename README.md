@@ -15,6 +15,7 @@
 
 - **One number in the menu bar**: a traffic light, the percentage used, and the time until it resets.
 - **Every limit your plan has** in the menu, for **every account** you use. The rows come from Claude's own list, so a new limit needs no update.
+- **What it would have cost**: next to each Claude limit, the same usage at API prices.
 - **GitHub Copilot too**: AI credits used this month, next to your Claude accounts.
 - **Nothing to set up.** It reuses Claude Code's login, read-only: no API key, no token stored.
 - **Live while you work**: opt in, and the numbers follow Claude Code within seconds.
@@ -81,7 +82,16 @@ claude-monitor-lite add copilot             # the account gh is using now
 claude-monitor-lite add copilot:octocat     # another account gh is logged in to
 ```
 
-`remove` takes the same names. Logging in to the Copilot CLI or an editor is not enough: they keep their login where other apps cannot read it. To watch Copilot alone, add it and then `claude-monitor-lite remove default`.
+`remove` takes the same names; with several Copilot accounts, name the one you mean. Logging in to the Copilot CLI or an editor is not enough: they keep their login where other apps cannot read it. To watch Copilot alone, add it and then `claude-monitor-lite remove default`.
+
+## Usage at API prices
+
+`Weekly (All): 8% (≈$41.20 at API prices, …)` means the usage behind that 8% would have cost about $41.20 through the Claude API. Each amount covers the same window, and the same model, as the percentage beside it. It is only in the menu and the terminal, not in the menu bar.
+
+It is worked out on your computer from the token counts in Claude Code's own transcripts, at Anthropic's [list prices](https://platform.claude.com/docs/en/about-claude/pricing), and updated with every poll. Two things to know:
+
+- Only Claude Code on this computer leaves transcripts. Usage from claude.ai, the desktop chat or another machine raises the percentage and not the amount.
+- The prices are built in. `≈$41.20+` means a model newer than your version was used too: upgrade to have it counted.
 
 ## Live updates
 
@@ -97,6 +107,7 @@ Your own status line command keeps running unchanged, and `settings.json` is bac
 
 - **Reads** Claude Code's login from where Claude Code keeps it (the Keychain on macOS), and holds it in memory only. For a Copilot account it asks `gh auth token` instead.
 - **Sends** it to the usage endpoint Claude Code itself uses, as `claude-monitor-lite/<version>`, and nowhere else. A Copilot login goes only to the GitHub endpoint Copilot's own clients use.
+- **Transcripts** are read for their token counts only, and nothing from them leaves the computer.
 - **Never** stores a token, refreshes one, or writes to the credential store. Renewing it from outside could sign Claude Code out, so an account you have not used for some hours shows `Waiting for Claude Code` with its last reading until Claude Code runs there again.
 - **macOS permissions: none.** No Accessibility, Screen Recording or Full Disk Access.
 

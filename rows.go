@@ -59,12 +59,16 @@ func usageRows(u *UsageLimits) []usageRow {
 			continue
 		}
 		seen[key] = true
-		rows = append(rows, usageRow{
+		row := usageRow{
 			key:    key,
 			label:  limitLabel(entry),
 			limit:  &UsageLimit{Utilization: entry.Percent, ResetsAt: entry.ResetsAt},
 			active: entry.IsActive,
-		})
+		}
+		if cost, ok := u.APICost[key]; ok {
+			row.note = costNote(cost)
+		}
+		rows = append(rows, row)
 	}
 	if row, ok := extraUsageRow(u.ExtraUsage); ok {
 		rows = append(rows, row)
@@ -131,6 +135,20 @@ func extraUsageRow(x *ExtraUsageInfo) (usageRow, bool) {
 		row.limit = &UsageLimit{Utilization: *x.Utilization}
 	}
 	return row, true
+}
+
+// costNote is a limit's usage at API prices: "≈$41.20 at API prices". The plus
+// of "≈$41.20+" stands for a model whose price is not known.
+func costNote(cost apiCost) string {
+	format := "≈$%.2f"
+	if cost.USD >= 100 {
+		format = "≈$%.0f"
+	}
+	note := fmt.Sprintf(format, cost.USD)
+	if cost.Partial {
+		note += "+"
+	}
+	return note + " at API prices"
 }
 
 // spendNote is the credits spent this month, against the monthly limit when

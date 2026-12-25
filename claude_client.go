@@ -84,6 +84,9 @@ type UsageLimits struct {
 	// Copilot is set instead of the rest for a GitHub Copilot account
 	// (copilot.go), so both kinds share the cache and the menu.
 	Copilot *copilotUsage `json:"copilot,omitempty"`
+	// APICost is this monitor's own addition: what the usage inside each
+	// limit's window would have cost through the API, by row key (costs.go).
+	APICost map[string]apiCost `json:"api_cost,omitempty"`
 }
 
 // UsageLimit is one reading of a meter: how full it is and when it empties.

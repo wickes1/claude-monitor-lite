@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,5 +95,28 @@ func TestMenuBarFollowsSelectedProfileOnly(t *testing.T) {
 	appConfig.MenuBarIndicator = Indicator{Dir: "/Users/alice/.claude-gone", Key: autoKey}
 	if got, _, _ := headline(); got != personal {
 		t.Errorf("unknown profile selected: headline is %+v, want the first profile", got.profile)
+	}
+}
+
+// add and remove restart the monitor, and Claude's endpoint may refuse the
+// first poll that follows. The numbers from a moment ago are then shown with
+// their time; from longer ago they could be a whole window out of date.
+func TestRestoreShowsARecentReadingWithItsTime(t *testing.T) {
+	withTempHome(t)
+	p := newProfile("")
+	if err := os.WriteFile(p.file(".usage.json"), []byte(`{"limits":[{"kind":"weekly_all","percent":8}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+
+	recent := &monitor{profile: p}
+	recent.restore(now.Add(time.Minute))
+	if len(recent.rows()) != 1 || !strings.HasPrefix(recent.statusText(now), "as of ") {
+		t.Errorf("a minute old: rows = %+v, status %q, want the reading and its time", recent.rows(), recent.statusText(now))
+	}
+	old := &monitor{profile: p}
+	old.restore(now.Add(time.Hour))
+	if old.limits != nil || old.statusText(now) != "Loading…" {
+		t.Errorf("an hour old: limits = %+v, status %q, want it left out", old.limits, old.statusText(now))
 	}
 }

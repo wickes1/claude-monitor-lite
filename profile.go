@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // defaultProfileName is how the default environment is written on the command
@@ -142,6 +143,25 @@ func (p profile) file(ext string) string {
 	return monitorFile(ext)
 }
 
+// readCachedLimits reads the usage the monitor last showed for this profile,
+// and when it wrote that down.
+func (p profile) readCachedLimits() (*UsageLimits, time.Time, error) {
+	path := p.file(".usage.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	var limits UsageLimits
+	if err := json.Unmarshal(data, &limits); err != nil {
+		return nil, time.Time{}, fmt.Errorf("unreadable usage cache %s: %w", path, err)
+	}
+	return &limits, info.ModTime(), nil
+}
+
 // keychainService mirrors how Claude Code names its Keychain item: the plain
 // name for the default environment, and
 // "<name>-<sha256(cleaned absolute dir)[:8] hex>" whenever CLAUDE_CONFIG_DIR
@@ -181,14 +201,10 @@ type account struct {
 // cached one; before there is one, the login is all there is to say.
 func (p profile) readAccount() account {
 	if p.copilot != "" {
-		var limits UsageLimits
-		if data, err := os.ReadFile(p.file(".usage.json")); err == nil {
-			_ = json.Unmarshal(data, &limits)
+		if limits, _, err := p.readCachedLimits(); err == nil && limits.Copilot != nil {
+			return limits.Copilot.account()
 		}
-		if limits.Copilot == nil {
-			limits.Copilot = &copilotUsage{Login: p.copilot}
-		}
-		return limits.Copilot.account()
+		return (&copilotUsage{Login: p.copilot}).account()
 	}
 	var f struct {
 		OAuthAccount account `json:"oauthAccount"`

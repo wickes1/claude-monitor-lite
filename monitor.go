@@ -34,6 +34,7 @@ type monitor struct {
 	profile profile
 	creds   *credentialSource
 	client  usageClient
+	costs   *costMeter // nil for a Copilot account, whose meter counts money already
 	// refresh asks the update worker to fetch now. Sends coalesce, so rapid
 	// refresh requests do not pile up.
 	refresh chan struct{}
@@ -70,6 +71,9 @@ type monitor struct {
 	limits  *UsageLimits // nil before the first successful fetch
 	goodAt  time.Time    // when a poll last succeeded
 	failure failure
+	// restored says limits are the ones the previous process left behind, and
+	// no poll has succeeded since.
+	restored bool
 }
 
 var (
@@ -89,7 +93,7 @@ func newMonitor(p profile) *monitor {
 	if p.copilot != "" {
 		client = &copilotClient{url: copilotUsageURL, tokenProvider: creds.token}
 	}
-	return &monitor{
+	m := &monitor{
 		profile:    p,
 		creds:      creds,
 		client:     client,
@@ -97,6 +101,28 @@ func newMonitor(p profile) *monitor {
 		lastPollAt: time.Now(),
 		account:    p.readAccount(),
 	}
+	if p.copilot == "" {
+		m.costs = newCostMeter(p, m.logf)
+	}
+	m.restore(time.Now())
+	return m
+}
+
+// restoreMaxAge is how old the previous process's reading may be to be shown
+// at start: as long as a failing fetch leaves a reading up anyway.
+const restoreMaxAge = maxTransientErrors * refreshInterval
+
+// restore puts the reading of the previous process back on display. add and
+// remove restart the monitor, and Claude's endpoint refuses a poll that
+// follows the last one too soon; without this, an account that was fine a
+// moment ago would then show "Loading" for minutes.
+func (m *monitor) restore(now time.Time) {
+	limits, at, err := m.profile.readCachedLimits()
+	if err != nil || now.Sub(at) > restoreMaxAge {
+		return
+	}
+	m.limits, m.goodAt, m.restored = limits, at, true
+	m.polledLimits, m.lastPollAt = limits, at // for the status line to update
 }
 
 // logf logs for this profile, naming it when the log is shared with others.
@@ -197,6 +223,9 @@ func (m *monitor) updateStats() time.Duration {
 	m.consecutiveErrors = 0
 	m.consecutiveRateLimits = 0
 
+	if m.polledLimits != nil {
+		limits.APICost = m.polledLimits.APICost // stands until the transcripts are read
+	}
 	m.polledLimits, m.lastPollAt = limits, polledAt
 	// A reading that changed while the request was in flight is newer than
 	// this poll, and the tick that applied it will not fire again for it.
@@ -219,13 +248,34 @@ func (m *monitor) updateStats() time.Duration {
 	if current != (account{}) {
 		m.account = current
 	}
-	m.goodAt, m.failure = polledAt, failNone
+	m.goodAt, m.failure, m.restored = polledAt, failNone, false
 	displayMu.Unlock()
 	if recovered {
 		m.logf("Usage fetch recovered")
 	}
+	if m.costs != nil {
+		if !m.costs.started() {
+			m.showLimits(limits) // the first scan takes seconds; the limits need not wait
+		}
+		limits = m.withCosts(limits)
+	}
 	m.showLimits(limits)
 	return refreshInterval
+}
+
+// withCosts returns limits with what their usage would have cost through the
+// API. The amounts stay with the poll they were added to, so a status line
+// update, which arrives every few seconds, does not read the transcripts.
+func (m *monitor) withCosts(limits *UsageLimits) *UsageLimits {
+	if err := m.costs.scan(time.Now()); err != nil {
+		m.logf("Failed to read some transcripts for API prices: %v", err)
+	}
+	priced := *limits // limits may be on display, for other goroutines to read
+	priced.APICost = m.costs.amounts(limits.Limits)
+	polled := *m.polledLimits
+	polled.APICost = priced.APICost
+	m.polledLimits = &polled
+	return &priced
 }
 
 // fail records why this profile has no current numbers. A failure that
@@ -331,6 +381,8 @@ func (m *monitor) statusText(now time.Time) string {
 			return "Loading…"
 		case len(m.rows()) == 0:
 			return noLimitsMessage
+		case m.restored:
+			return "as of " + formatAsOf(m.goodAt, now)
 		}
 		return ""
 	}

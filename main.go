@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -299,21 +298,17 @@ func handleStatusDisplay() {
 		if len(profiles) > 1 {
 			title = labels[i]
 		}
-		path := p.file(".usage.json")
-		data, err := os.ReadFile(path)
-		if err != nil {
+		limits, at, err := p.readCachedLimits()
+		if os.IsNotExist(err) {
 			fmt.Printf("=== %s ===\nNo usage fetched yet — check the menu bar in a moment.\n\n", title)
 			continue
 		}
-		var limits *UsageLimits
-		if err := json.Unmarshal(data, &limits); err != nil {
+		if err != nil {
 			// The other profiles' usage is still worth printing.
-			fmt.Fprintf(os.Stderr, "Unreadable usage cache %s: %v\n\n", path, err)
+			fmt.Fprintf(os.Stderr, "%v\n\n", err)
 			continue
 		}
-		if info, err := os.Stat(path); err == nil {
-			fmt.Printf("As of %s:\n", formatAsOf(info.ModTime(), time.Now()))
-		}
+		fmt.Printf("As of %s:\n", formatAsOf(at, time.Now()))
 		displayUsageStats(title, limits)
 
 		if p.key() != appConfig.MenuBarIndicator.Dir {
