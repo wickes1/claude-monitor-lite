@@ -19,17 +19,19 @@ func aboutRow(rows [][2]string, label string) string {
 // installed leaves them waiting on a menu bar that moves every 3 minutes, and
 // the way to turn them on is only useful while they are off.
 func TestAboutRowsReportLiveUpdatesAsInstalled(t *testing.T) {
-	two := []string{"Ada · Personal (Max)", "Ada · Acme (Team)"}
+	three := []string{"Ada · Personal (Max)", "Ada · Acme (Team)", "ada · Acme (Copilot Business)"}
 	for _, tc := range []struct {
 		name          string
-		live          int
+		claude, live  int
 		want, wantNot string
 	}{
-		{"off", 0, "statusline install", "within seconds"},
-		{"on for every account", 2, "within seconds", "statusline install"},
-		{"on for some", 1, "for 1 of 2 accounts", "statusline install"},
+		{"off", 2, 0, "statusline install", "within seconds"},
+		{"on for every Claude account", 2, 2, "within seconds", "statusline install"},
+		{"on for some", 2, 1, "for 1 of 2 Claude accounts", "statusline install"},
+		// Copilot has no status line, so there is nothing to offer turning on.
+		{"Copilot alone", 0, 0, "Every 3 minutes", "statusline install"},
 	} {
-		got := aboutRow(aboutRows(two, tc.live), "Updates")
+		got := aboutRow(aboutRows(three, tc.claude, tc.live), "Updates")
 		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.wantNot) {
 			t.Errorf("%s: Updates = %q, want it to mention %q and not %q", tc.name, got, tc.want, tc.wantNot)
 		}
@@ -39,11 +41,11 @@ func TestAboutRowsReportLiveUpdatesAsInstalled(t *testing.T) {
 // Every watched account is listed by the name its menu group carries, so the
 // window answers "whose usage is this" for all of them.
 func TestAboutRowsListAccounts(t *testing.T) {
-	rows := aboutRows([]string{"Ada · Personal (Max)", "Ada · Acme (Team)"}, 0)
+	rows := aboutRows([]string{"Ada · Personal (Max)", "Ada · Acme (Team)"}, 2, 0)
 	if got, want := aboutRow(rows, "Accounts"), "Ada · Personal (Max)\nAda · Acme (Team)"; got != want {
 		t.Errorf("Accounts = %q, want %q", got, want)
 	}
-	if got := aboutRow(aboutRows([]string{"Ada · Personal (Max)"}, 0), "Account"); got != "Ada · Personal (Max)" {
+	if got := aboutRow(aboutRows([]string{"Ada · Personal (Max)"}, 1, 0), "Account"); got != "Ada · Personal (Max)" {
 		t.Errorf("one account: Account = %q", got)
 	}
 }

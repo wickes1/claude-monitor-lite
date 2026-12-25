@@ -53,7 +53,16 @@ func (c *OAuthCredential) expired() bool {
 // readCredential reads Claude Code's OAuth credential for this profile from
 // where Claude Code keeps it: the Keychain on macOS, <config dir>/.credentials.json
 // on Linux. A missing credential means Claude Code is not logged in there.
+//
+// A Copilot account's token comes from the GitHub CLI and carries no expiry.
 func (p profile) readCredential() (*OAuthCredential, error) {
+	if p.copilot != "" {
+		token, err := ghToken(p.copilot)
+		if err != nil {
+			return nil, err
+		}
+		return &OAuthCredential{AccessToken: token}, nil
+	}
 	if runtime.GOOS == "darwin" {
 		out, err := exec.Command("security", "find-generic-password", "-s", p.keychainService(), "-w").Output()
 		if err != nil {

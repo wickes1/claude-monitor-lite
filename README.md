@@ -2,7 +2,7 @@
 
 # Claude Monitor Lite
 
-**Your Claude plan's usage limits, live in the macOS menu bar.**
+**Your Claude and GitHub Copilot usage limits, live in the macOS menu bar.**
 
 [![Release](https://img.shields.io/github/v/release/wickes1/claude-monitor-lite)](https://github.com/wickes1/claude-monitor-lite/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/wickes1/claude-monitor-lite/total)](https://github.com/wickes1/claude-monitor-lite/releases)
@@ -15,6 +15,7 @@
 
 - **One number in the menu bar**: a traffic light, the percentage used, and the time until it resets.
 - **Every limit your plan has** in the menu, for **every account** you use. The rows come from Claude's own list, so a new limit needs no update.
+- **GitHub Copilot too**: AI credits used this month, next to your Claude accounts.
 - **Nothing to set up.** It reuses Claude Code's login, read-only: no API key, no token stored.
 - **Live while you work**: opt in, and the numbers follow Claude Code within seconds.
 
@@ -71,6 +72,17 @@ claude-monitor-lite add ~/.claude-work      # undo with: remove ~/.claude-work
 
 Log in there first (`CLAUDE_CONFIG_DIR=~/.claude-work claude`, then `/login`). An account that fails to load says so in its own group and leaves the menu bar alone. If your only login is in such a directory, add it and then `claude-monitor-lite remove default`.
 
+## GitHub Copilot
+
+A Copilot account becomes a group like any other. It uses the login of the [GitHub CLI](https://cli.github.com), so log in there first (`gh auth login`):
+
+```bash
+claude-monitor-lite add copilot             # the account gh is using now
+claude-monitor-lite add copilot:octocat     # another account gh is logged in to
+```
+
+`remove` takes the same names. Logging in to the Copilot CLI or an editor is not enough: they keep their login where other apps cannot read it. To watch Copilot alone, add it and then `claude-monitor-lite remove default`.
+
 ## Live updates
 
 The usage endpoint allows other tools about one request every 2 to 3 minutes, so polling cannot go faster. Claude Code, though, hands the 5-hour and weekly usage to its [status line](https://code.claude.com/docs/en/statusline) after every response, and the monitor can read it there:
@@ -83,8 +95,8 @@ Your own status line command keeps running unchanged, and `settings.json` is bac
 
 ## Your login stays yours
 
-- **Reads** Claude Code's login from where Claude Code keeps it (the Keychain on macOS), and holds it in memory only.
-- **Sends** it to the usage endpoint Claude Code itself uses, as `claude-monitor-lite/<version>`, and nowhere else.
+- **Reads** Claude Code's login from where Claude Code keeps it (the Keychain on macOS), and holds it in memory only. For a Copilot account it asks `gh auth token` instead.
+- **Sends** it to the usage endpoint Claude Code itself uses, as `claude-monitor-lite/<version>`, and nowhere else. A Copilot login goes only to the GitHub endpoint Copilot's own clients use.
 - **Never** stores a token, refreshes one, or writes to the credential store. Renewing it from outside could sign Claude Code out, so an account you have not used for some hours shows `Waiting for Claude Code` with its last reading until Claude Code runs there again.
 - **macOS permissions: none.** No Accessibility, Screen Recording or Full Disk Access.
 
@@ -93,6 +105,7 @@ Your own status line command keeps running unchanged, and `settings.json` is bac
 | You see | Do |
 |---|---|
 | ⚪ `Login` | Log in to Claude Code with a Claude subscription; an API key or Console login has no plan limits |
+| `No GitHub login` on a Copilot group | Run `gh auth login` for that account |
 | `Waiting for Claude Code` on a group | Nothing: it resumes after Claude Code runs in that account |
 | ⚪ `Error`, or the monitor does not start | Read `~/.claude-monitor-lite.log`; a settings file that is not valid JSON is named there |
 | The menu does not respond | `claude-monitor-lite stop`, then `claude-monitor-lite` |
@@ -107,7 +120,8 @@ Your own status line command keeps running unchanged, and `settings.json` is bac
 | `claude-monitor-lite` (or `start`) | Starts the monitor; prints usage when it is already running |
 | `claude-monitor-lite stop` | Stops it |
 | `claude-monitor-lite add <dir>` | Also watches the Claude Code account in `<dir>` |
-| `claude-monitor-lite remove <dir>` | Stops watching it; `default` names `~/.claude` |
+| `claude-monitor-lite add copilot[:<login>]` | Also watches a GitHub Copilot account |
+| `claude-monitor-lite remove <dir>` | Stops watching it; `default` names `~/.claude`, and `copilot[:<login>]` a Copilot account |
 | `claude-monitor-lite install` / `uninstall` | Starts the monitor at every login, or undoes that and stops it |
 | `claude-monitor-lite statusline install` / `uninstall` | Live updates from Claude Code's status line, or your status line restored |
 | `claude-monitor-lite version` / `help` | Prints the version, or the commands |
@@ -125,8 +139,10 @@ The menu shows whatever the usage endpoint reports for the account; there is no 
 | Ultra | Weekly rows; a 5-hour row only until Anthropic has verified the account |
 | Enterprise | Like Team for seats with usage limits. A usage-based seat has none, and the menu says so |
 | Usage credits turned on | A **Usage Credits** row: percent of the monthly limit and the amount spent |
+| Copilot Business and other paid plans | **AI Credits** used this month; **Premium Requests** on an account still billed that way |
+| Copilot Free | Chat and completions |
 
-Checked against Max and Team accounts; the rest follows Anthropic's plan descriptions. Not covered, having no plan limits to read: API key and Console logins, Amazon Bedrock, Google Vertex AI, the Free plan.
+Unlimited Copilot meters are left out. Checked against Claude Max and Team and Copilot Business and Free accounts; the rest follows Anthropic's plan descriptions and VS Code's reading of the same Copilot data. Neither usage endpoint is a documented API. Not covered, having no plan limits to read: API key and Console logins, Amazon Bedrock, Google Vertex AI, Claude's Free plan. Copilot on GitHub Enterprise hosts other than github.com is not covered either.
 
 </details>
 
@@ -135,7 +151,7 @@ Checked against Max and Team accounts; the rest follows Anthropic's plan descrip
 
 | Path | Holds |
 |---|---|
-| `~/.claude-monitor-lite.json` | Settings: `profiles` (the account directories, in menu order; an empty string is the default) and the menu bar selection |
+| `~/.claude-monitor-lite.json` | Settings: `profiles` (account directories and `copilot:<login>` entries, in menu order; an empty string is the default) and the menu bar selection |
 | `~/.claude-monitor-lite.log` | Log |
 | `~/.claude-monitor-lite.*` | Usage cache and live update feed, one set per account |
 | `~/Library/LaunchAgents/io.github.wickes1.claude-monitor-lite.plist` | Start at login |

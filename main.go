@@ -115,12 +115,25 @@ func formatResetTime(resetTime time.Time) string {
 		local.Year(), local.Month(), local.Day(), hour, roundedMinutes)
 }
 
-// rowDetail is what follows a row's percentage: when it resets, or failing
-// that the row's note.
+// formatCountdown renders the time until a reset. Only a monthly limit has more
+// than a week to go, and in hours that is a number nobody can place.
+func formatCountdown(hours, minutes int, gap string) string {
+	if hours > 7*24 {
+		return fmt.Sprintf("%dd%s%dh", hours/24, gap, hours%24)
+	}
+	return fmt.Sprintf("%dh%s%dm", hours, gap, minutes)
+}
+
+// rowDetail is what follows a row's percentage: the row's note, and when it
+// resets.
 func rowDetail(row usageRow) string {
 	if row.limit != nil {
 		if hours, minutes, ok := calculateTimeUntilReset(row.limit.ResetsAt); ok {
-			return fmt.Sprintf("resets %s, in %dh %dm", formatResetTime(row.limit.ResetsAt), hours, minutes)
+			reset := fmt.Sprintf("resets %s, in %s", formatResetTime(row.limit.ResetsAt), formatCountdown(hours, minutes, " "))
+			if row.note != "" {
+				return row.note + ", " + reset
+			}
+			return reset
 		}
 		// The 5-hour window opens with the first message, so a session with
 		// nothing to reset has not started.
@@ -174,7 +187,7 @@ func menuBarTitle(row usageRow, ok bool) string {
 	utilization := roundUtilization(row.limit.Utilization)
 	color := getColorIndicator(row.limit.Utilization)
 	if hours, minutes, hasTime := calculateTimeUntilReset(row.limit.ResetsAt); hasTime {
-		return fmt.Sprintf("%s %d%% (%dh%dm)", color, utilization, hours, minutes)
+		return fmt.Sprintf("%s %d%% (%s)", color, utilization, formatCountdown(hours, minutes, ""))
 	}
 	return fmt.Sprintf("%s %d%%", color, utilization)
 }
@@ -222,14 +235,16 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Printf("Claude Monitor Lite %s - Menu bar monitor for Claude usage\n", version)
+	fmt.Printf("Claude Monitor Lite %s - Menu bar monitor for Claude and GitHub Copilot usage\n", version)
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Println("  claude-monitor-lite              Start monitor (show status if running)")
 	fmt.Println("  claude-monitor-lite start        Same as above")
 	fmt.Println("  claude-monitor-lite stop         Stop the monitor")
 	fmt.Println("  claude-monitor-lite add <dir>    Also watch the Claude Code environment in <dir>")
-	fmt.Println("  claude-monitor-lite remove <dir> Stop watching it (\"default\" names ~/.claude)")
+	fmt.Println("  claude-monitor-lite add copilot  Also watch the GitHub Copilot account gh is logged in to")
+	fmt.Println("  claude-monitor-lite add copilot:<login>   The same for another of gh's accounts")
+	fmt.Println("  claude-monitor-lite remove <dir> Stop watching it (\"default\" names ~/.claude; \"copilot\" works too)")
 	fmt.Println("  claude-monitor-lite install      Start automatically at login (LaunchAgent)")
 	fmt.Println("  claude-monitor-lite uninstall    Stop starting automatically at login")
 	fmt.Println("  claude-monitor-lite statusline install    Live usage from Claude Code's status line")
@@ -238,11 +253,11 @@ func printUsage() {
 	fmt.Println("  claude-monitor-lite help         Show this help")
 	fmt.Println()
 	fmt.Println("Reads your Claude Code login. <dir> is another environment's CLAUDE_CONFIG_DIR;")
-	fmt.Println("each watched environment is a group in the menu, named after its account.")
+	fmt.Println("each watched account is a group in the menu. Copilot uses the GitHub CLI's login.")
 }
 
 // handleAutoStart shows status if the monitor is running, otherwise starts it.
-// A missing Claude Code login is reported here, at the terminal, rather than
+// A missing login is reported here, at the terminal, rather than
 // as a menu bar that can only say "Login". With several profiles the monitor
 // still starts while at least one is logged in; the rest say so in the menu.
 func handleAutoStart() {
@@ -301,7 +316,7 @@ func handleStatusDisplay() {
 		}
 		displayUsageStats(title, limits)
 
-		if p.dir != appConfig.MenuBarIndicator.Dir {
+		if p.key() != appConfig.MenuBarIndicator.Dir {
 			continue
 		}
 		row, auto, ok := headlineRow(usageRows(limits), appConfig.MenuBarIndicator.Key)
@@ -312,7 +327,7 @@ func handleStatusDisplay() {
 		if row.limit != nil {
 			value = fmt.Sprintf("%s %d%%", getColorIndicator(row.limit.Utilization), roundUtilization(row.limit.Utilization))
 		}
-		if auto {
+		if auto && p.copilot == "" {
 			value += ", Claude's pick"
 		}
 		shows = fmt.Sprintf("%s (%s)", row.label, value)
@@ -367,11 +382,11 @@ func handleStop() {
 	}
 }
 
-// profileArg reads the one argument of add and remove: a config dir, or
-// defaultProfileName for the default environment.
+// profileArg reads the one argument of add and remove when it names a Claude
+// Code environment: a config dir, or defaultProfileName for the default one.
 func profileArg(command string, args []string) profile {
 	if len(args) != 1 || args[0] == "" {
-		fmt.Fprintf(os.Stderr, "Usage: claude-monitor-lite %s <dir>   (%q names the default environment, ~/.claude)\n", command, defaultProfileName)
+		fmt.Fprintf(os.Stderr, "Usage: claude-monitor-lite %s <dir>   (%q names the default environment, ~/.claude)\n       claude-monitor-lite %s copilot[:<GitHub login>]\n", command, defaultProfileName, command)
 		os.Exit(1)
 	}
 	if args[0] == defaultProfileName {
@@ -396,16 +411,42 @@ func loadConfig() {
 	appConfig = config
 }
 
-// handleProfileAdd starts watching another Claude Code environment. It is
-// checked here, at the terminal: a mistyped dir or an environment nobody is
-// logged in to would otherwise only show as a group that never loads.
+// handleProfileAdd starts watching another account. It is checked here, at the
+// terminal: a mistyped dir or an account nobody is logged in to would
+// otherwise only show as a group that never loads.
 func handleProfileAdd(args []string) {
-	p := profileArg("add", args)
-	loadConfig()
-	if slices.Contains(appConfig.Profiles, p.dir) {
+	var p profile
+	if login, ok := copilotArg(args); ok {
+		loadConfig()
+		resolved, err := resolveCopilot(login)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+		p = resolved
+	} else {
+		p = profileArg("add", args)
+		loadConfig()
+	}
+	if slices.Contains(appConfig.Profiles, p.key()) {
 		fmt.Printf("✓ Already watching %s.\n", p)
 		return
 	}
+	if p.copilot == "" {
+		checkEnvironment(p)
+	}
+
+	appConfig.watch(p.key())
+	saveProfiles()
+	fmt.Printf("✓ Watching %s.\n", p)
+	if stopForRestart() {
+		handleStart()
+	}
+}
+
+// checkEnvironment stops an add of a Claude Code environment that is not there
+// or has no login.
+func checkEnvironment(p profile) {
 	if info, err := os.Stat(p.configDir()); err != nil || !info.IsDir() {
 		fmt.Fprintf(os.Stderr, "❌ %s is not a directory. Give the environment's CLAUDE_CONFIG_DIR.\n", p.configDir())
 		os.Exit(1)
@@ -417,27 +458,24 @@ func handleProfileAdd(args []string) {
 		}
 		os.Exit(1)
 	}
-
-	appConfig.watch(p.dir)
-	saveProfiles()
-	fmt.Printf("✓ Watching %s.\n", p)
-	if stopForRestart() {
-		handleStart()
-	}
 }
 
 func handleProfileRemove(args []string) {
-	p := profileArg("remove", args)
-	loadConfig()
-	switch err := appConfig.unwatch(p.dir); err {
-	case errNotWatched:
-		fmt.Fprintf(os.Stderr, "❌ Not watching %s. Watched:\n", p)
-		for _, watched := range appConfig.profiles() {
-			fmt.Fprintf(os.Stderr, "  %s\n", watched)
+	var p profile
+	if login, ok := copilotArg(args); ok {
+		loadConfig()
+		if p, ok = watchedCopilot(appConfig.profiles(), login); !ok {
+			notWatched(args[0])
 		}
-		os.Exit(1)
+	} else {
+		p = profileArg("remove", args)
+		loadConfig()
+	}
+	switch err := appConfig.unwatch(p.key()); err {
+	case errNotWatched:
+		notWatched(p.String())
 	case errOnlyProfile:
-		fmt.Fprintln(os.Stderr, "❌ It is the only environment watched. Add another first, or stop the monitor.")
+		fmt.Fprintln(os.Stderr, "❌ It is the only account watched. Add another first, or stop the monitor.")
 		os.Exit(1)
 	}
 
@@ -462,6 +500,20 @@ func handleProfileRemove(args []string) {
 	if restart {
 		handleStart()
 	}
+}
+
+// notWatched stops a remove that names no watched account, or more than one,
+// with the arguments that would work.
+func notWatched(name string) {
+	fmt.Fprintf(os.Stderr, "❌ %s does not name one watched account. Watched:\n", name)
+	for _, watched := range appConfig.profiles() {
+		arg := watched.key()
+		if arg == "" {
+			arg = defaultProfileName
+		}
+		fmt.Fprintf(os.Stderr, "  %s\n", arg)
+	}
+	os.Exit(1)
 }
 
 func saveProfiles() {
@@ -635,7 +687,7 @@ func onReady() {
 						return
 					case <-m.rowItems[idx].ClickedCh:
 						if key, ok := m.rowKeyAt(idx); ok {
-							selectIndicator(Indicator{Dir: m.profile.dir, Key: key})
+							selectIndicator(Indicator{Dir: m.profile.key(), Key: key})
 						}
 					}
 				}

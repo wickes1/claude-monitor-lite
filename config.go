@@ -12,18 +12,19 @@ import (
 
 const configFilePermissions = 0600 // Owner read/write only
 
-// Config is the monitor's own settings: which Claude Code environments it
-// watches and which metric the menu bar shows. Credentials are never stored
+// Config is the monitor's own settings: which accounts it watches and which
+// metric the menu bar shows. Credentials are never stored
 // here (see credentials.go).
 type Config struct {
-	// Profiles lists the config dirs to watch, in menu order. An empty string
-	// is the default environment (profile.go).
+	// Profiles lists the profile keys to watch, in menu order: a Claude Code
+	// config dir, "copilot:<login>", or an empty string for the default
+	// environment (profile.go).
 	Profiles         []string  `json:"profiles"`
 	MenuBarIndicator Indicator `json:"menuBarIndicator"`
 }
 
 // Indicator picks the row the menu bar shows: a row key (rows.go) of the
-// profile at Dir, or autoKey to follow the server's pick for that profile.
+// profile whose key is Dir, or autoKey to follow the server's pick for that profile.
 // It starts as autoKey on the first profile and stays there until a row is
 // clicked: which rows a plan has is not known before its usage arrives, so
 // no row could be the default.
@@ -36,7 +37,7 @@ type Indicator struct {
 func (c Config) profiles() []profile {
 	profiles := make([]profile, len(c.Profiles))
 	for i, dir := range c.Profiles {
-		profiles[i] = newProfile(dir)
+		profiles[i] = profileFromKey(dir)
 	}
 	return profiles
 }
@@ -86,13 +87,17 @@ func LoadConfig() (Config, error) {
 			home, _ := os.UserHomeDir()
 			dir = filepath.Join(home, rest)
 		}
-		// The monitor starts from launchd, in /: a relative dir would resolve
-		// to somewhere the user never meant.
-		if dir != "" && !filepath.IsAbs(dir) {
-			return config, fmt.Errorf("%s: profile %q must be an absolute path", path, dir)
+		if login, ok := strings.CutPrefix(dir, copilotKeyPrefix); ok {
+			if !githubLogin.MatchString(login) {
+				return config, fmt.Errorf("%s: profile %q must name a GitHub user after %q", path, dir, copilotKeyPrefix)
+			}
+		} else if dir != "" && !filepath.IsAbs(dir) {
+			// The monitor starts from launchd, in /: a relative dir would
+			// resolve to somewhere the user never meant.
+			return config, fmt.Errorf("%s: profile %q must be an absolute path or %q", path, dir, copilotKeyPrefix+"<login>")
 		}
-		if p := newProfile(dir); !slices.Contains(dirs, p.dir) {
-			dirs = append(dirs, p.dir)
+		if key := profileFromKey(dir).key(); !slices.Contains(dirs, key) {
+			dirs = append(dirs, key)
 		}
 	}
 	if len(dirs) == 0 {

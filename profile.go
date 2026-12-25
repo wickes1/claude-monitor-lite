@@ -1,10 +1,10 @@
-// profile.go - The Claude Code environments one monitor watches.
+// profile.go - The accounts one monitor watches.
 //
 // Claude Code keeps each environment's login, settings and account details
 // apart: the default one under ~/.claude, any other under the directory
-// CLAUDE_CONFIG_DIR names. A profile is one such environment. The monitor
-// watches every profile its config lists and shows each as a group in the
-// menu, named after the account logged in there.
+// CLAUDE_CONFIG_DIR names. A profile is one such environment, or one GitHub
+// Copilot account (copilot.go). The monitor watches every profile its config
+// lists and shows each as a group in the menu, named after the account.
 
 package main
 
@@ -27,8 +27,29 @@ const defaultProfileName = "default"
 // CLAUDE_CONFIG_DIR, or empty for the default environment — which is not the
 // same as naming ~/.claude: Claude Code stores the login under a different
 // Keychain item as soon as the variable is set (see keychainService).
+//
+// A profile with copilot set is that GitHub login's Copilot account instead,
+// and has no dir.
 type profile struct {
-	dir string
+	dir     string
+	copilot string
+}
+
+// profileFromKey returns the profile a config entry names: "copilot:<login>",
+// or a Claude Code config dir.
+func profileFromKey(key string) profile {
+	if login, ok := strings.CutPrefix(key, copilotKeyPrefix); ok {
+		return profile{copilot: login}
+	}
+	return newProfile(key)
+}
+
+// key is how the config writes this profile (see profileFromKey).
+func (p profile) key() string {
+	if p.copilot != "" {
+		return copilotKeyPrefix + p.copilot
+	}
+	return p.dir
 }
 
 // newProfile returns the profile for a config dir however it was spelled
@@ -65,6 +86,9 @@ var unsafeFolderChars = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 // defaultProfileName for the default environment. It names the profile where
 // the account has no name to give, and in the log.
 func (p profile) folder() string {
+	if p.copilot != "" {
+		return copilotName + "-" + p.copilot
+	}
 	if p.dir == "" {
 		return defaultProfileName
 	}
@@ -79,6 +103,9 @@ func (p profile) folder() string {
 // the word the commands take for the default environment, whose directory
 // given as a path would be a different profile.
 func (p profile) String() string {
+	if p.copilot != "" {
+		return "GitHub Copilot (" + p.copilot + ")"
+	}
 	if p.dir == "" {
 		return defaultProfileName + " (~/.claude)"
 	}
@@ -94,6 +121,9 @@ func (p profile) dirHash() string {
 // id tells profiles apart in file names, even when two dirs share a folder
 // name. Empty for the default environment.
 func (p profile) id() string {
+	if p.copilot != "" {
+		return p.folder()
+	}
 	if p.dir == "" {
 		return ""
 	}
@@ -146,7 +176,20 @@ type account struct {
 
 // readAccount reads who is logged in to this profile. Any failure is an
 // empty account: the profile is then named after its folder.
+//
+// A Copilot account is described by its usage response, so it is read from the
+// cached one; before there is one, the login is all there is to say.
 func (p profile) readAccount() account {
+	if p.copilot != "" {
+		var limits UsageLimits
+		if data, err := os.ReadFile(p.file(".usage.json")); err == nil {
+			_ = json.Unmarshal(data, &limits)
+		}
+		if limits.Copilot == nil {
+			limits.Copilot = &copilotUsage{Login: p.copilot}
+		}
+		return limits.Copilot.account()
+	}
 	var f struct {
 		OAuthAccount account `json:"oauthAccount"`
 	}
@@ -174,16 +217,17 @@ func (a account) plan() string {
 // organization, so every group is named in the same shape.
 const personalOrganization = "Personal"
 
-// organization is whose account this is: the organization for a Team or
-// Enterprise seat, personalOrganization for any other Claude plan. A personal
+// organization is whose account this is: the organization for a Team, Business
+// or Enterprise seat, personalOrganization for any other plan. A personal
 // account's own organization name is not used: Claude sets it to
 // "<email>'s Organization", which says nothing new and would put the address
 // in the menu and in every screenshot of it.
 func (a account) organization() string {
 	switch {
-	case a.OrganizationType == "claude_team" || a.OrganizationType == "claude_enterprise":
+	case a.OrganizationType == "claude_team" || a.OrganizationType == "claude_enterprise",
+		a.OrganizationType == "copilot_business" || a.OrganizationType == "copilot_enterprise":
 		return a.OrganizationName
-	case strings.HasPrefix(a.OrganizationType, "claude_"):
+	case strings.HasPrefix(a.OrganizationType, "claude_"), strings.HasPrefix(a.OrganizationType, "copilot_individual"):
 		return personalOrganization
 	}
 	return ""

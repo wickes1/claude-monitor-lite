@@ -19,16 +19,21 @@ type failure int
 
 const (
 	failNone    failure = iota
-	failAuth            // no usable Claude Code login
+	failAuth            // no usable login
 	failWaiting         // Claude Code's token ran out; it renews when Claude Code next runs there
 	failError           // the fetch keeps failing
 )
+
+// usageClient fetches the current usage of one account.
+type usageClient interface {
+	GetUsageLimits() (*UsageLimits, error)
+}
 
 // monitor watches one profile.
 type monitor struct {
 	profile profile
 	creds   *credentialSource
-	client  *ClaudeUsageClient
+	client  usageClient
 	// refresh asks the update worker to fetch now. Sends coalesce, so rapid
 	// refresh requests do not pile up.
 	refresh chan struct{}
@@ -80,10 +85,14 @@ var (
 
 func newMonitor(p profile) *monitor {
 	creds := &credentialSource{read: p.readCredential}
+	var client usageClient = NewUsageClient(creds.token)
+	if p.copilot != "" {
+		client = &copilotClient{url: copilotUsageURL, tokenProvider: creds.token}
+	}
 	return &monitor{
 		profile:    p,
 		creds:      creds,
-		client:     NewUsageClient(creds.token),
+		client:     client,
 		refresh:    make(chan struct{}, 1),
 		lastPollAt: time.Now(),
 		account:    p.readAccount(),
@@ -198,6 +207,9 @@ func (m *monitor) updateStats() time.Duration {
 	// Read on every poll rather than once: logging in to another account
 	// changes who the group should be named after.
 	current := m.profile.readAccount()
+	if limits.Copilot != nil {
+		current = limits.Copilot.account()
+	}
 
 	displayMu.Lock()
 	recovered := m.failure != failNone
@@ -306,6 +318,9 @@ func (m *monitor) statusText(now time.Time) string {
 	switch m.failure {
 	case failAuth:
 		text = "No Claude subscription login in Claude Code"
+		if m.profile.copilot != "" {
+			text = "No GitHub login; run: gh auth login"
+		}
 	case failWaiting:
 		text = "Waiting for Claude Code"
 	case failError:
@@ -368,7 +383,7 @@ func (m *monitor) barTitle(head usageRow, ok bool) string {
 func headline() (target *monitor, row usageRow, ok bool) {
 	target = monitors[0]
 	for _, m := range monitors {
-		if m.profile.dir == appConfig.MenuBarIndicator.Dir {
+		if m.profile.key() == appConfig.MenuBarIndicator.Dir {
 			target = m
 		}
 	}

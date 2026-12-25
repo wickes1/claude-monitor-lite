@@ -39,13 +39,16 @@ type usageRow struct {
 	key    string // identifies the row in the saved selection
 	label  string
 	limit  *UsageLimit // nil when the row has no percentage to show
-	note   string      // extra detail, e.g. spend against the monthly limit
+	note   string      // extra detail, e.g. the amount behind the percentage
 	active bool        // the server's pick for a single-value display
 }
 
 // usageRows lists the meters in a usage response, in the server's order, with
 // usage credits last.
 func usageRows(u *UsageLimits) []usageRow {
+	if u.Copilot != nil {
+		return copilotRows(u.Copilot)
+	}
 	var rows []usageRow
 	seen := make(map[string]bool)
 	for _, entry := range u.Limits {

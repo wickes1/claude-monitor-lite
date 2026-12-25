@@ -81,6 +81,9 @@ func NewUsageClient(tokenProvider func() (string, error)) *ClaudeUsageClient {
 type UsageLimits struct {
 	ExtraUsage *ExtraUsageInfo `json:"extra_usage"`
 	Limits     []LimitEntry    `json:"limits"`
+	// Copilot is set instead of the rest for a GitHub Copilot account
+	// (copilot.go), so both kinds share the cache and the menu.
+	Copilot *copilotUsage `json:"copilot,omitempty"`
 }
 
 // UsageLimit is one reading of a meter: how full it is and when it empties.
@@ -125,35 +128,47 @@ type LimitScopeName struct {
 	DisplayName string `json:"display_name"`
 }
 
-// GetUsageLimits fetches the current usage. Errors are classified for the
-// caller: ErrAuthFailed means the user must log in to Claude Code again,
-// ErrTransient (including *RateLimitError) means keep the last good data.
+// GetUsageLimits fetches the current usage.
 func (c *ClaudeUsageClient) GetUsageLimits() (*UsageLimits, error) {
-	token, err := c.tokenProvider()
+	var limits UsageLimits
+	if err := getJSON(c.url, c.tokenProvider, map[string]string{"anthropic-beta": oauthBetaHeader}, &limits); err != nil {
+		return nil, err
+	}
+	return &limits, nil
+}
+
+// getJSON sends one authenticated request to a usage endpoint and decodes the
+// answer into out. Errors are classified for the caller: ErrAuthFailed means
+// the user must log in again, ErrTransient (including *RateLimitError) means
+// keep the last good data.
+func getJSON(url string, tokenProvider func() (string, error), header map[string]string, out any) error {
+	token, err := tokenProvider()
 	if err != nil {
 		// A transient provider failure (Claude Code's token briefly expired
 		// between its own refreshes) must stay transient — reporting it as an
 		// auth failure would tell a logged-in user to sign in again.
 		if errors.Is(err, ErrTransient) {
-			return nil, err
+			return err
 		}
-		return nil, fmt.Errorf("%w: %v", ErrAuthFailed, err)
+		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("anthropic-beta", oauthBetaHeader)
+	for name, value := range header {
+		req.Header.Set(name, value)
+	}
 	// Identify honestly as ourselves rather than spoofing claude-code; a
 	// User-Agent must be present — a missing one triggers persistent 429s.
 	//
 	// A claude-code User-Agent would dodge the stricter per-account limit
-	// this endpoint applies to third-party clients (tested: same token, only
+	// Claude's endpoint applies to third-party clients (tested: same token, only
 	// the UA changed, 429 vs 200). Don't: that limit is deliberate,
 	// impersonating the official client to bypass it puts the user's own
 	// account at risk and would ship to every user of this tool, the version
@@ -163,26 +178,30 @@ func (c *ClaudeUsageClient) GetUsageLimits() (*UsageLimits, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrTransient, err)
+		return fmt.Errorf("%w: %v", ErrTransient, err)
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return nil, fmt.Errorf("%w (status 401)", ErrAuthFailed)
+		return fmt.Errorf("%w (status 401)", ErrAuthFailed)
 	case http.StatusTooManyRequests:
-		return nil, &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		return &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	default:
+		// GitHub answers 403 when the token's hourly requests are used up —
+		// by gh itself, which shares them.
+		if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return &RateLimitError{RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		}
 		// Outages and edge challenges pass; if one persists, classifyUpdate
 		// turns it into a visible error.
-		return nil, fmt.Errorf("%w: status %d", ErrTransient, resp.StatusCode)
+		return fmt.Errorf("%w: status %d", ErrTransient, resp.StatusCode)
 	}
 
-	var limits UsageLimits
-	if err := json.NewDecoder(resp.Body).Decode(&limits); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		// A non-JSON 200 is an edge interstitial or a truncated body.
-		return nil, fmt.Errorf("%w: parse response: %v", ErrTransient, err)
+		return fmt.Errorf("%w: parse response: %v", ErrTransient, err)
 	}
-	return &limits, nil
+	return nil
 }

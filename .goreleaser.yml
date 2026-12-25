@@ -53,7 +53,7 @@ homebrew_casks:
         private_key: "{{ .Env.TAP_DEPLOY_KEY }}"
     directory: Casks
     homepage: https://github.com/wickes1/claude-monitor-lite
-    description: "Lightweight menu bar monitor for Claude usage"
+    description: "Lightweight menu bar monitor for Claude and GitHub Copilot usage"
     license: MIT
     hooks:
       post:
