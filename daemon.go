@@ -24,8 +24,7 @@ func daemonize() {
 	// Get the executable path
 	executable, err := os.Executable()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to get executable path: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to get executable path: %v", err)
 	}
 
 	// Start a new process in background
@@ -39,8 +38,7 @@ func daemonize() {
 
 	// Start the background process
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to start background process: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to start background process: %v", err)
 	}
 
 	fmt.Printf("Claude Monitor Lite started in background (PID: %d)\n", cmd.Process.Pid)
@@ -55,6 +53,5 @@ func daemonize() {
 			os.Exit(0)
 		}
 	}
-	fmt.Fprintf(os.Stderr, "❌ The monitor did not start; see %s\n", monitorFile(".log"))
-	os.Exit(1)
+	fatalf("❌ The monitor did not start; see %s", monitorFile(".log"))
 }

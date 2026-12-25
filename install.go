@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 )
@@ -113,40 +112,30 @@ func domainTarget() string {
 }
 
 func handleInstall() {
-	if runtime.GOOS != "darwin" {
-		fmt.Fprintln(os.Stderr, "install is only supported on macOS.")
-		os.Exit(1)
-	}
-
 	// LaunchAgents are per-user; sudo would target gui/0 (no GUI login session)
 	// and write the plist under /var/root, failing with an opaque error.
 	if os.Geteuid() == 0 {
-		fmt.Fprintln(os.Stderr, "Do not run install with sudo — LaunchAgents are per-user. Run as your normal user.")
-		os.Exit(1)
+		fatalf("Do not run install with sudo — LaunchAgents are per-user. Run as your normal user.")
 	}
 
 	binPath, err := resolveBinaryPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to resolve binary path: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to resolve binary path: %v", err)
 	}
 
 	plistPath, err := launchAgentPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to resolve LaunchAgents path: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to resolve LaunchAgents path: %v", err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to create LaunchAgents directory: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to create LaunchAgents directory: %v", err)
 	}
 
 	plist := renderLaunchAgent(binPath)
 
 	if err := writeFileAtomic(plistPath, []byte(plist), 0644); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to write LaunchAgent: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to write LaunchAgent: %v", err)
 	}
 
 	// Boot out any previously-registered job so bootstrap cannot fail with
@@ -156,8 +145,7 @@ func handleInstall() {
 	_ = exec.Command("launchctl", "bootout", serviceTarget()).Run()
 	restarted, err := stopRunning()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to stop the running monitor: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to stop the running monitor: %v", err)
 	}
 
 	if out, err := exec.Command("launchctl", "bootstrap", domainTarget(), plistPath).CombinedOutput(); err != nil {
@@ -165,8 +153,7 @@ func handleInstall() {
 		// would auto-bootstrap at the next login (e.g. install over SSH has no
 		// gui/<uid> GUI domain and fails right here). Keeps failure atomic.
 		_ = os.Remove(plistPath)
-		fmt.Fprintf(os.Stderr, "Failed to load LaunchAgent: %v\n%s", err, out)
-		os.Exit(1)
+		fatalf("Failed to load LaunchAgent: %v\n%s", err, out)
 	}
 
 	fmt.Println("✓ Installed. claude-monitor-lite will start automatically at login.")
@@ -179,25 +166,18 @@ func handleInstall() {
 }
 
 func handleUninstall() {
-	if runtime.GOOS != "darwin" {
-		fmt.Fprintln(os.Stderr, "uninstall is only supported on macOS.")
-		os.Exit(1)
-	}
-
 	if os.Geteuid() == 0 {
-		fmt.Fprintln(os.Stderr, "Do not run uninstall with sudo — LaunchAgents are per-user. Run as your normal user.")
-		os.Exit(1)
+		fatalf("Do not run uninstall with sudo — LaunchAgents are per-user. Run as your normal user.")
 	}
 
 	plistPath, err := launchAgentPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to resolve LaunchAgents path: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to resolve LaunchAgents path: %v", err)
 	}
 
 	// Unregister first, then remove the plist. A "not loaded" error is benign
 	// (nothing was registered); any other failure means the job is still
-	// registered, so surface it (Rule 12) while still removing the plist.
+	// registered, so surface it while still removing the plist.
 	if out, err := exec.Command("launchctl", "bootout", serviceTarget()).CombinedOutput(); err != nil {
 		s := string(out)
 		notLoaded := strings.Contains(s, "No such process") || strings.Contains(s, "Could not find specified service")
@@ -212,14 +192,12 @@ func handleUninstall() {
 	case os.IsNotExist(err):
 		fmt.Println("✓ Not installed at login (nothing to remove).")
 	default:
-		fmt.Fprintf(os.Stderr, "Failed to remove LaunchAgent: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to remove LaunchAgent: %v", err)
 	}
 
 	switch pid, err := stopRunning(); {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "Failed to stop the running monitor: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to stop the running monitor: %v", err)
 	case pid != 0:
 		fmt.Printf("  Stopped the running monitor (PID %d).\n", pid)
 	}

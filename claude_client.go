@@ -66,8 +66,7 @@ type ClaudeUsageClient struct {
 }
 
 // NewUsageClient builds a client that authenticates with a token pulled from
-// tokenProvider on every request. In production that is CurrentOAuthToken,
-// which reads Claude Code's own credential, so no token is stored here.
+// tokenProvider on every request, so no token is stored here.
 func NewUsageClient(tokenProvider func() (string, error)) *ClaudeUsageClient {
 	return &ClaudeUsageClient{url: usageURL, tokenProvider: tokenProvider}
 }

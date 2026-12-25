@@ -101,6 +101,28 @@ func TestWithJitter(t *testing.T) {
 	}
 }
 
+// A reset is shown to the nearest ten minutes, and rounding up over midnight
+// must take the date with it: shown under the old date, a reset minutes away
+// would read as almost a day overdue.
+func TestFormatResetTime(t *testing.T) {
+	at := func(day, hour, minute, second int) time.Time {
+		return time.Date(2026, 12, day, hour, minute, second, 0, time.Local)
+	}
+	for _, tc := range []struct {
+		reset time.Time
+		want  string
+	}{
+		{at(24, 22, 49, 59), "2026-12-24 22:50"},
+		{at(24, 22, 4, 0), "2026-12-24 22:00"},
+		{at(24, 23, 57, 0), "2026-12-25 00:00"},
+		{at(31, 23, 59, 59), "2027-01-01 00:00"},
+	} {
+		if got := formatResetTime(tc.reset); got != tc.want {
+			t.Errorf("formatResetTime(%v) = %q, want %q", tc.reset, got, tc.want)
+		}
+	}
+}
+
 func TestIsOurProcess(t *testing.T) {
 	// The running test binary is "claude-monitor-lite.test" — our process.
 	if !isOurProcess(os.Getpid()) {

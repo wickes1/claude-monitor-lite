@@ -2,7 +2,9 @@ version: 2
 
 before:
   hooks:
-    - go mod tidy
+    - go mod verify
+    - go vet ./...
+    - go test ./...
 
 builds:
   - env:
@@ -24,18 +26,11 @@ archives:
       {{ .ProjectName }}_
       {{- title .Os }}_
       {{- if eq .Arch "amd64" }}x86_64
-      {{- else if eq .Arch "386" }}i386
       {{- else }}{{ .Arch }}{{ end }}
-      {{- if .Arm }}v{{ .Arm }}{{ end }}
 
+# Release notes are written by hand.
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - '^docs:'
-      - '^test:'
-      - '^chore:'
-      - 'typo'
+  disable: true
 
 checksum:
   name_template: 'checksums.txt'

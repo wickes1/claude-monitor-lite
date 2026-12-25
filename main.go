@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/getlantern/systray"
+	"fyne.io/systray"
 )
 
 const (
@@ -26,7 +26,7 @@ const (
 	// matches ccstatusline's cache age for the same endpoint.
 	refreshInterval    = 180 * time.Second
 	maxBackoffInterval = 300 * time.Second // cap when the endpoint rate-limits us (429)
-	pidCheckTimeout    = 500 * time.Millisecond
+	stopTimeout        = 5 * time.Second
 	pidFilePermissions = 0644 // Owner read/write, others read
 	logFilePermissions = 0600 // Owner read/write only (may contain error bodies)
 )
@@ -53,12 +53,10 @@ var (
 // still printed by the status command.
 const maxMenuRows = 12
 
-// Helper function to round utilization to nearest integer
 func roundUtilization(utilization float64) int {
 	return int(utilization + 0.5)
 }
 
-// Helper function to get color indicator based on utilization
 func getColorIndicator(utilization float64) string {
 	if utilization < 50.0 {
 		return "🟢"
@@ -69,49 +67,25 @@ func getColorIndicator(utilization float64) string {
 	return "🔴"
 }
 
-// Helper function to round minutes to nearest 10
-func roundToTenMinutes(minutes int) int {
-	return ((minutes + 5) / 10) * 10
-}
-
-// Helper function to calculate time until reset
+// calculateTimeUntilReset is the whole hours and minutes left; valid is false
+// when there is no reset or it has passed.
 func calculateTimeUntilReset(resetTime time.Time) (hours, minutes int, valid bool) {
 	if resetTime.IsZero() {
 		return 0, 0, false
 	}
 
-	// Truncate current time to the minute (ignore seconds)
-	now := time.Now()
-	nowTruncated := time.Date(now.Year(), now.Month(), now.Day(),
-		now.Hour(), now.Minute(), 0, 0, now.Location())
-
-	duration := resetTime.Sub(nowTruncated)
-	if duration < 0 {
+	left := resetTime.Sub(time.Now().Truncate(time.Minute))
+	if left < 0 {
 		return 0, 0, false
 	}
-
-	// Whole minutes remaining, truncated to the minute
-	totalMinutes := int(duration.Minutes())
-
+	totalMinutes := int(left.Minutes())
 	return totalMinutes / 60, totalMinutes % 60, true
 }
 
-// Helper function to format reset time for display
+// formatResetTime shows a reset to the nearest ten minutes: the same reset
+// arrives a few seconds to either side of the hour from one poll to the next.
 func formatResetTime(resetTime time.Time) string {
-	local := resetTime.Local()
-
-	// Round minutes to nearest 10
-	roundedMinutes := roundToTenMinutes(local.Minute())
-
-	// Adjust hour if minutes rolled over
-	hour := local.Hour()
-	if roundedMinutes >= 60 {
-		hour = (hour + 1) % 24
-		roundedMinutes = 0
-	}
-
-	return fmt.Sprintf("%04d-%02d-%02d %02d:%02d",
-		local.Year(), local.Month(), local.Day(), hour, roundedMinutes)
+	return resetTime.Local().Round(10 * time.Minute).Format("2006-01-02 15:04")
 }
 
 // formatCountdown renders the time until a reset. Only a monthly limit has more
@@ -231,6 +205,12 @@ func main() {
 
 	// Default command (no args) - auto-handle everything
 	handleAutoStart()
+}
+
+// fatalf reports why a command cannot go on, and ends it.
+func fatalf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
 }
 
 func printUsage() {
@@ -362,14 +342,16 @@ func handleStart() {
 	}()
 
 	systray.Run(onReady, onExit)
+	// On macOS systray calls onExit when the system ends the app, but not after
+	// its own Quit.
+	onExit()
 }
 
 func handleStop() {
 	pid, err := stopRunning()
 	switch {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "Failed to stop process: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to stop process: %v", err)
 	case pid == 0:
 		fmt.Println("Claude Monitor Lite is not running.")
 	default:
@@ -381,8 +363,7 @@ func handleStop() {
 // Code environment: a config dir, or defaultProfileName for the default one.
 func profileArg(command string, args []string) profile {
 	if len(args) != 1 || args[0] == "" {
-		fmt.Fprintf(os.Stderr, "Usage: claude-monitor-lite %s <dir>   (%q names the default environment, ~/.claude)\n       claude-monitor-lite %s copilot[:<GitHub login>]\n", command, defaultProfileName, command)
-		os.Exit(1)
+		fatalf("Usage: claude-monitor-lite %s <dir>   (%q names the default environment, ~/.claude)\n       claude-monitor-lite %s copilot[:<GitHub login>]", command, defaultProfileName, command)
 	}
 	if args[0] == defaultProfileName {
 		return profile{}
@@ -415,8 +396,7 @@ func handleProfileAdd(args []string) {
 		loadConfig()
 		resolved, err := resolveCopilot(login)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
-			os.Exit(1)
+			fatalf("❌ %v", err)
 		}
 		p = resolved
 	} else {
@@ -443,8 +423,7 @@ func handleProfileAdd(args []string) {
 // or has no login.
 func checkEnvironment(p profile) {
 	if info, err := os.Stat(p.configDir()); err != nil || !info.IsDir() {
-		fmt.Fprintf(os.Stderr, "❌ %s is not a directory. Give the environment's CLAUDE_CONFIG_DIR.\n", p.configDir())
-		os.Exit(1)
+		fatalf("❌ %s is not a directory. Give the environment's CLAUDE_CONFIG_DIR.", p.configDir())
 	}
 	if _, err := p.readCredential(); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
@@ -470,8 +449,7 @@ func handleProfileRemove(args []string) {
 	case errNotWatched:
 		notWatched(p.String())
 	case errOnlyProfile:
-		fmt.Fprintln(os.Stderr, "❌ It is the only account watched. Add another first, or stop the monitor.")
-		os.Exit(1)
+		fatalf("❌ It is the only account watched. Add another first, or stop the monitor.")
 	}
 
 	// Stopped before its files change: a running monitor would write the
@@ -513,8 +491,7 @@ func notWatched(name string) {
 
 func saveProfiles() {
 	if err := SaveConfig(appConfig); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to save %s: %v\n", GetConfigPath(), err)
-		os.Exit(1)
+		fatalf("Failed to save %s: %v", GetConfigPath(), err)
 	}
 }
 
@@ -524,8 +501,7 @@ func saveProfiles() {
 func stopForRestart() bool {
 	pid, err := stopRunning()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to stop the running monitor (restart it yourself to apply): %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to stop the running monitor (restart it yourself to apply): %v", err)
 	}
 	return pid != 0
 }
@@ -542,7 +518,12 @@ func stopRunning() (int, error) {
 	if err := process.Signal(syscall.SIGTERM); err != nil {
 		return pid, err
 	}
-	time.Sleep(pidCheckTimeout)
+	// Waited for, so that a restart never has two in the menu bar.
+	for deadline := time.Now().Add(stopTimeout); isOurProcess(pid); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return pid, fmt.Errorf("process %d did not exit within %s", pid, stopTimeout)
+		}
+	}
 	if err := os.Remove(pidFile); err != nil && !os.IsNotExist(err) {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to remove PID file: %v\n", err)
 	}

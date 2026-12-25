@@ -309,8 +309,7 @@ func runStatusLine() {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			os.Exit(exitErr.ExitCode())
 		}
 		logStatusLineError(err)
@@ -665,8 +664,7 @@ func handleStatusLine(args []string) {
 func currentFeedCommand(p profile) string {
 	binPath, err := resolveBinaryPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to resolve binary path: %v\n", err)
-		os.Exit(1)
+		fatalf("Failed to resolve binary path: %v", err)
 	}
 	return statusLineFeedCommand(binPath, p.dir)
 }
@@ -677,8 +675,7 @@ func handleStatusLineInstall() {
 	p := envProfile()
 	path, original, already, err := installStatusLine(p, currentFeedCommand(p))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
-		os.Exit(1)
+		fatalf("❌ %v", err)
 	}
 
 	fmt.Println("✓ Claude Code's status line now feeds live usage to the menu bar.")
@@ -759,26 +756,22 @@ func handleStatusLineUninstall() {
 	p := envProfile()
 	wrapped, err := readStatusLineWrap(p)
 	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Failed to read %s: %v\n", statusLineWrapFile(p), err)
-		os.Exit(1)
+		fatalf("Failed to read %s: %v", statusLineWrapFile(p), err)
 	}
 	installed := err == nil
 
 	path := claudeSettingsPath(p)
 	settings, perm, err := readSettings(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to read %s: %v\n", path, err)
-		os.Exit(1)
+		fatalf("Failed to read %s: %v", path, err)
 	}
 	out, ours, err := uninstallStatusLineSettings(settings, wrapped, currentFeedCommand(p))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to update %s: %v\n", path, err)
-		os.Exit(1)
+		fatalf("Failed to update %s: %v", path, err)
 	}
 	if ours && !installed {
 		fmt.Fprintf(os.Stderr, "The status line points at claude-monitor-lite, but the original command was not recorded (%s missing).\n", statusLineWrapFile(p))
-		fmt.Fprintln(os.Stderr, "Edit statusLine in settings.json by hand.")
-		os.Exit(1)
+		fatalf("Edit statusLine in settings.json by hand.")
 	}
 	if !ours {
 		// The wrap file may be the only remaining copy of the original
@@ -792,8 +785,7 @@ func handleStatusLineUninstall() {
 	}
 
 	if err := writeFileAtomic(path, out, perm); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to write %s: %v\n", path, err)
-		os.Exit(1)
+		fatalf("Failed to write %s: %v", path, err)
 	}
 	for _, f := range []string{statusLineWrapFile(p), statusLineUsageFile(p)} {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {

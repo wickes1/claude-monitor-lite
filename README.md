@@ -22,7 +22,7 @@
 
 ## Install
 
-Needs [Claude Code](https://code.claude.com/docs) logged in with a Claude subscription.
+Needs macOS 13 or later, and [Claude Code](https://code.claude.com/docs) logged in with a Claude subscription.
 
 ```bash
 brew install --cask wickes1/tap/claude-monitor-lite
@@ -37,7 +37,7 @@ claude-monitor-lite install    # and start it at every login
 go install github.com/wickes1/claude-monitor-lite@latest
 ```
 
-Builds are on the [releases page](https://github.com/wickes1/claude-monitor-lite/releases/latest). The Linux build is untested, and `install` is macOS-only.
+Builds are on the [releases page](https://github.com/wickes1/claude-monitor-lite/releases/latest), for Apple silicon and Intel.
 
 To have Claude Code or another agent do it, paste:
 

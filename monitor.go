@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/getlantern/systray"
+	"fyne.io/systray"
 )
 
 // failure is why a profile's numbers are missing or no longer current.
@@ -194,10 +194,9 @@ func (m *monitor) updateStats() time.Duration {
 		limits, err = m.client.GetUsageLimits()
 	}
 	if err != nil {
-		var rl *RateLimitError
 		delay := refreshInterval
 		m.consecutiveErrors++
-		if errors.As(err, &rl) {
+		if rl, ok := errors.AsType[*RateLimitError](err); ok {
 			m.consecutiveRateLimits++
 			delay = nextPollDelay(refreshInterval, maxBackoffInterval, m.consecutiveRateLimits, rl.RetryAfter)
 		} else {

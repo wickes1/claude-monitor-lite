@@ -7,13 +7,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -51,8 +47,8 @@ func (c *OAuthCredential) expired() bool {
 }
 
 // readCredential reads Claude Code's OAuth credential for this profile from
-// where Claude Code keeps it: the Keychain on macOS, <config dir>/.credentials.json
-// on Linux. A missing credential means Claude Code is not logged in there.
+// the Keychain, where Claude Code keeps it. A missing credential means Claude
+// Code is not logged in there.
 //
 // A Copilot account's token comes from the GitHub CLI and carries no expiry.
 func (p profile) readCredential() (*OAuthCredential, error) {
@@ -63,19 +59,11 @@ func (p profile) readCredential() (*OAuthCredential, error) {
 		}
 		return &OAuthCredential{AccessToken: token}, nil
 	}
-	if runtime.GOOS == "darwin" {
-		out, err := exec.Command("security", "find-generic-password", "-s", p.keychainService(), "-w").Output()
-		if err != nil {
-			return nil, fmt.Errorf("no Claude Code login in Keychain item %q — log in to Claude Code first", p.keychainService())
-		}
-		return parseCredential(bytes.TrimSpace(out))
-	}
-	path := filepath.Join(p.configDir(), ".credentials.json")
-	data, err := os.ReadFile(path)
+	out, err := exec.Command("security", "find-generic-password", "-s", p.keychainService(), "-w").Output()
 	if err != nil {
-		return nil, fmt.Errorf("no Claude Code login at %s — log in to Claude Code first", path)
+		return nil, fmt.Errorf("no Claude Code login in Keychain item %q — log in to Claude Code first", p.keychainService())
 	}
-	return parseCredential(data)
+	return parseCredential(out)
 }
 
 func parseCredential(data []byte) (*OAuthCredential, error) {
@@ -86,12 +74,12 @@ func parseCredential(data []byte) (*OAuthCredential, error) {
 		return nil, fmt.Errorf("parse credential: %w", err)
 	}
 	if f.ClaudeAiOauth == nil || f.ClaudeAiOauth.AccessToken == "" {
-		return nil, fmt.Errorf("Claude Code is not logged in with a Claude subscription — an API key or Console login has no plan limits to show")
+		return nil, fmt.Errorf("not logged in to Claude Code with a Claude subscription — an API key or Console login has no plan limits to show")
 	}
 	// Without the profile scope the login cannot read plan usage; saying so
 	// beats polling into a permission error.
 	if !slices.Contains(f.ClaudeAiOauth.Scopes, profileScope) {
-		return nil, fmt.Errorf("Claude Code's login lacks the %s scope, so it cannot read plan usage — log in to Claude Code with your Claude subscription", profileScope)
+		return nil, fmt.Errorf("the Claude Code login lacks the %s scope, so it cannot read plan usage — log in to Claude Code with your Claude subscription", profileScope)
 	}
 	return f.ClaudeAiOauth, nil
 }
