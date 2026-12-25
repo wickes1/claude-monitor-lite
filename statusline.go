@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,6 +244,11 @@ func mergeStatusLine(base *UsageLimits, live *liveWindows) *UsageLimits {
 			window = live.SevenDay
 		}
 		newer := newerWindow(&UsageLimit{Utilization: entry.Percent, ResetsAt: entry.ResetsAt}, window)
+		if newer.ResetsAt.Sub(entry.ResetsAt).Abs() > sameWindowTolerance {
+			// The amount belongs to the window that ended.
+			merged.APICost = maps.Clone(merged.APICost)
+			delete(merged.APICost, limitKey(*entry))
+		}
 		entry.Percent, entry.ResetsAt = newer.Utilization, newer.ResetsAt
 	}
 	return &merged

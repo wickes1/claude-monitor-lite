@@ -15,14 +15,14 @@
 
 - **One number in the menu bar**: a traffic light, the percentage used, and the time until it resets.
 - **Every limit your plan has** in the menu, for **every account** you use. The rows come from Claude's own list, so a new limit needs no update.
-- **What it would have cost**: next to each Claude limit, the same usage at API prices.
+- **What it would have cost**: next to your 5-hour and weekly Claude limits, the same usage at API prices. A comparison, not a charge.
 - **GitHub Copilot too**: AI credits used this month, next to your Claude accounts.
 - **Nothing to set up.** It reuses Claude Code's login, read-only: no API key, no token stored.
 - **Live while you work**: opt in, and the numbers follow Claude Code within seconds.
 
 ## Install
 
-Needs macOS 13 or later, and [Claude Code](https://code.claude.com/docs) logged in with a Claude subscription.
+Needs macOS 13 or later, and [Claude Code](https://code.claude.com/docs) logged in with a Claude subscription. For [Copilot](#github-copilot) alone, the GitHub CLI is enough.
 
 ```bash
 brew install --cask wickes1/tap/claude-monitor-lite
@@ -59,9 +59,9 @@ Docs: https://github.com/wickes1/claude-monitor-lite
 | 🔴 `91% (0h40m)` | 80% or more |
 | ⚪ `Loading...` `Login` `Error` | No number to show: see [Troubleshooting](#troubleshooting) |
 
-Click a row in the menu to pin it to the menu bar; the checkmark is on the row it shows. Until you pin one, it shows the limit Claude itself marks as the one to watch.
+Click a row in the menu to pin it to the menu bar; the checkmark is on the row it shows. Until you pin one, it shows the limit Claude itself marks as the one to watch, in the first account.
 
-Run `claude-monitor-lite` again to print the same numbers in the terminal.
+Run `claude-monitor-lite` again to print the last numbers in the terminal.
 
 ## Several accounts
 
@@ -86,22 +86,23 @@ claude-monitor-lite add copilot:octocat     # another account gh is logged in to
 
 ## Usage at API prices
 
-`Weekly (All): 8% (≈$41.20 at API prices, …)` means the usage behind that 8% would have cost about $41.20 through the Claude API. Each amount covers the same window, and the same model, as the percentage beside it. It is only in the menu and the terminal, not in the menu bar.
+`Weekly (All): 8% (≈$41.20 at API prices, …)` means the usage behind that 8% would have cost about $41.20 through the Claude API. Each amount covers the same account, window and model as the percentage beside it. It is only in the menu and the terminal, not in the menu bar.
 
-It is worked out on your computer from the token counts in Claude Code's own transcripts, at Anthropic's [list prices](https://platform.claude.com/docs/en/about-claude/pricing), and updated with every poll. Two things to know:
+It is worked out on your computer from the token counts in Claude Code's own transcripts, at Anthropic's [list prices](https://platform.claude.com/docs/en/about-claude/pricing), and updated with every poll. Things to know:
 
 - Only Claude Code on this computer leaves transcripts. Usage from claude.ai, the desktop chat or another machine raises the percentage and not the amount.
+- Transcripts do not say whose they are. After logging in to another account in the same directory, the amounts cover both until the window resets.
 - The prices are built in. `≈$41.20+` means a model newer than your version was used too: upgrade to have it counted.
 
 ## Live updates
 
-The usage endpoint allows other tools about one request every 2 to 3 minutes, so polling cannot go faster. Claude Code, though, hands the 5-hour and weekly usage to its [status line](https://code.claude.com/docs/en/statusline) after every response, and the monitor can read it there:
+The numbers refresh every 3 minutes, about the most Claude's usage endpoint allows other tools. The 5-hour and weekly ones can follow Claude Code within seconds instead, read from its [status line](https://code.claude.com/docs/en/statusline):
 
 ```bash
 claude-monitor-lite statusline install      # undo with: statusline uninstall
 ```
 
-Your own status line command keeps running unchanged, and `settings.json` is backed up first. For an added account, run it with that directory: `CLAUDE_CONFIG_DIR=~/.claude-work claude-monitor-lite statusline install`.
+Your own status line command keeps running unchanged, and `settings.json` is first backed up next to itself, as `settings.json.claude-monitor-lite.bak`. For an added account, run it with that directory: `CLAUDE_CONFIG_DIR=~/.claude-work claude-monitor-lite statusline install`.
 
 ## Your login stays yours
 
@@ -149,7 +150,7 @@ The menu shows whatever the usage endpoint reports for the account; there is no 
 | Pro, Max, Team | 5-hour session and weekly (all models), plus a per-model weekly row where the plan has one |
 | Ultra | Weekly rows; a 5-hour row only until Anthropic has verified the account |
 | Enterprise | Like Team for seats with usage limits. A usage-based seat has none, and the menu says so |
-| Usage credits turned on | A **Usage Credits** row: percent of the monthly limit and the amount spent |
+| Usage credits turned on | A **Usage Credits** row: percent of the monthly limit (`--` without one) and the amount spent |
 | Copilot Business and other paid plans | **AI Credits** used this month; **Premium Requests** on an account still billed that way |
 | Copilot Free | Chat and completions |
 
@@ -168,14 +169,15 @@ Unlimited Copilot meters are left out. Checked against Claude Max and Team and C
 | `~/Library/LaunchAgents/io.github.wickes1.claude-monitor-lite.plist` | Start at login |
 
 ```bash
-# upgrade
+# upgrade; install restarts the monitor on the new version and keeps it starting at login
 brew upgrade --cask claude-monitor-lite && claude-monitor-lite install
 
-# uninstall
-claude-monitor-lite statusline uninstall   # once per account, if you installed live updates
-claude-monitor-lite uninstall
+# uninstall; the first two lines undo live updates, the second once per added account
+claude-monitor-lite statusline uninstall
+CLAUDE_CONFIG_DIR=~/.claude-work claude-monitor-lite statusline uninstall
+claude-monitor-lite uninstall              # also stops the monitor
 brew uninstall --cask claude-monitor-lite
-rm ~/.claude-monitor-lite*
+rm ~/.claude-monitor-lite* ~/.claude/settings.json.claude-monitor-lite.bak
 ```
 
 </details>

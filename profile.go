@@ -143,6 +143,14 @@ func (p profile) file(ext string) string {
 	return monitorFile(ext)
 }
 
+// fetchUsage asks the account's service for its current usage.
+func (p profile) fetchUsage() (*UsageLimits, error) {
+	if p.copilot != "" {
+		return fetchCopilotUsage(copilotUsageURL, p.token)
+	}
+	return fetchClaudeUsage(usageURL, p.token)
+}
+
 // readCachedLimits reads the usage the monitor last showed for this profile,
 // and when it wrote that down.
 func (p profile) readCachedLimits() (*UsageLimits, time.Time, error) {

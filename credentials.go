@@ -8,10 +8,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"slices"
-	"sync"
 	"time"
 )
 
@@ -19,6 +19,9 @@ const (
 	// keychainServiceBase is the macOS Keychain item Claude Code stores its
 	// credential under (see keychainService for the CLAUDE_CONFIG_DIR form).
 	keychainServiceBase = "Claude Code-credentials"
+
+	// keychainItemNotFound is security's exit code for errSecItemNotFound.
+	keychainItemNotFound = 44
 
 	// tokenRefreshLeeway is how far before expiry a token is treated as stale,
 	// so a poll never races the expiry boundary.
@@ -60,6 +63,10 @@ func (p profile) readCredential() (*OAuthCredential, error) {
 		return &OAuthCredential{AccessToken: token}, nil
 	}
 	out, err := exec.Command("security", "find-generic-password", "-s", p.keychainService(), "-w").Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); err != nil && (!ok || exit.ExitCode() != keychainItemNotFound) {
+		// Only a missing item says anything about the login.
+		return nil, fmt.Errorf("%w: reading the Keychain: %v", ErrTransient, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("no Claude Code login in Keychain item %q — log in to Claude Code first", p.keychainService())
 	}
@@ -88,49 +95,21 @@ func parseCredential(data []byte) (*OAuthCredential, error) {
 // not run in for a while: its access token ran out and nothing has renewed it.
 var ErrTokenExpired = fmt.Errorf("%w: Claude Code's access token is expired; waiting for it to refresh", ErrTransient)
 
-// credentialSource hands out one profile's access token, cached in memory
-// only, for this process's lifetime — never copied to our own config.
-type credentialSource struct {
-	mu     sync.Mutex
-	cached *OAuthCredential
-	// read fetches Claude Code's credential; a field so tests can substitute a
-	// fake without touching the real Keychain or credentials file.
-	read func() (*OAuthCredential, error)
-}
-
-// token returns a currently-valid Claude Code OAuth access token: the cached
-// one while it is unexpired, otherwise a fresh read of Claude Code's
-// credential. Claude Code refreshes its own token in the background, so a
-// fresh read is what keeps this working.
+// token returns the profile's current access token. It is read anew for every
+// poll and kept nowhere: Claude Code renews it in the background, and a /login
+// can replace it with another account's, whose usage is then the one to show.
 //
-// If the fresh read is itself expired we report ErrTokenExpired and wait. We
-// never spend the refresh token: the OAuth server rotates refresh tokens on
-// use, so refreshing here would consume Claude Code's grant and could force
-// the user to sign back into Claude Code.
-func (s *credentialSource) token() (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.cached != nil && !s.cached.expired() {
-		return s.cached.AccessToken, nil
-	}
-
-	cred, err := s.read()
+// For one that has expired we report ErrTokenExpired and wait. We never spend
+// the refresh token: the OAuth server rotates refresh tokens on use, so
+// refreshing here would consume Claude Code's grant and could force the user
+// to sign back into Claude Code.
+func (p profile) token() (string, error) {
+	cred, err := p.readCredential()
 	if err != nil {
 		return "", err
 	}
 	if cred.expired() {
 		return "", ErrTokenExpired
 	}
-	s.cached = cred
 	return cred.AccessToken, nil
-}
-
-// invalidate drops the cached credential. Call it after the server rejects
-// the current token (a 401), so the next token re-reads instead of handing
-// out the token the server just refused.
-func (s *credentialSource) invalidate() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cached = nil
 }

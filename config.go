@@ -71,11 +71,12 @@ func LoadConfig() (Config, error) {
 		return config, err
 	}
 	if err == nil {
-		// A field of an unexpected type is left at its default and the rest
-		// is kept; anything else means the file is not the JSON it should be.
-		var wrongType *json.UnmarshalTypeError
-		if err := json.Unmarshal(data, &config); err != nil && !errors.As(err, &wrongType) {
-			return config, fmt.Errorf("%s is not valid JSON: %w", path, err)
+		// A selection of an unexpected type is left at its default; anything
+		// else means the file is not what it should be.
+		err := json.Unmarshal(data, &config)
+		wrongType, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if err != nil && (!ok || !strings.HasPrefix(wrongType.Field, "menuBarIndicator")) {
+			return config, fmt.Errorf("%s cannot be read: %w", path, err)
 		}
 	}
 

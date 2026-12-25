@@ -60,9 +60,9 @@ static void showAboutPanel(char *cTitle, char *cSummary, char *cRows, char *cRep
 	// queued after it — the one below that brings the window forward, and
 	// anything else in the process — until the window is closed.
 	onMainRunLoop(^{
-		// The menu's items are disabled while this modal window is up, so a
-		// second request should not arrive; if one does, it brings the window
-		// forward rather than stacking another modal session on the first.
+		// The menu does not open while this modal window is up. Should a second
+		// request arrive all the same, it brings the window forward rather than
+		// stacking another modal session on the first.
 		if (aboutWindow != nil) {
 			bringForward(aboutWindow);
 			return;

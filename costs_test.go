@@ -168,6 +168,30 @@ func TestAmountsMatchTheirLimit(t *testing.T) {
 	}
 }
 
+// When a new 5-hour window opens, the status line says so minutes before the
+// next poll. The amount on display is still the old window's, and beside "1%"
+// it would be wildly wrong.
+func TestCostGoesWithItsWindow(t *testing.T) {
+	now := time.Now()
+	limits := &UsageLimits{
+		Limits:  []LimitEntry{{Kind: kindSession, Percent: 90, ResetsAt: now}, {Kind: kindWeeklyAll, Percent: 8, ResetsAt: now.Add(time.Hour)}},
+		APICost: map[string]apiCost{kindSession: {USD: 41.2}, kindWeeklyAll: {USD: 300}},
+	}
+	rows := usageRows(mergeStatusLine(limits, &liveWindows{
+		FiveHour: &UsageLimit{Utilization: 1, ResetsAt: now.Add(sessionWindow)},
+		SevenDay: &UsageLimit{Utilization: 9, ResetsAt: now.Add(time.Hour + time.Second)},
+	}))
+	if rows[0].limit.Utilization != 1 || rows[0].note != "" {
+		t.Errorf("new window: row = %+v, want 1%% and no amount", rows[0])
+	}
+	if rows[1].note == "" {
+		t.Errorf("same window: row = %+v, want its amount kept", rows[1])
+	}
+	if len(limits.APICost) != 2 {
+		t.Error("the polled amounts were changed; another goroutine may be reading them")
+	}
+}
+
 // The amount belongs in the menu; the menu bar stays one short number. It
 // also has to survive a status line update, which redraws from the last poll.
 func TestCostIsOnTheRowNotInTheMenuBar(t *testing.T) {

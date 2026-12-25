@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -24,16 +23,9 @@ const (
 	failError           // the fetch keeps failing
 )
 
-// usageClient fetches the current usage of one account.
-type usageClient interface {
-	GetUsageLimits() (*UsageLimits, error)
-}
-
 // monitor watches one profile.
 type monitor struct {
 	profile profile
-	creds   *credentialSource
-	client  usageClient
 	costs   *costMeter // nil for a Copilot account, whose meter counts money already
 	// refresh asks the update worker to fetch now. Sends coalesce, so rapid
 	// refresh requests do not pile up.
@@ -88,15 +80,8 @@ var (
 )
 
 func newMonitor(p profile) *monitor {
-	creds := &credentialSource{read: p.readCredential}
-	var client usageClient = NewUsageClient(creds.token)
-	if p.copilot != "" {
-		client = &copilotClient{url: copilotUsageURL, tokenProvider: creds.token}
-	}
 	m := &monitor{
 		profile:    p,
-		creds:      creds,
-		client:     client,
 		refresh:    make(chan struct{}, 1),
 		lastPollAt: time.Now(),
 		account:    p.readAccount(),
@@ -148,32 +133,19 @@ func (m *monitor) requestRefresh() {
 // this monitor does not beat in lockstep with others polling the same
 // endpoint. Between polls it also applies status line updates, which cost no
 // request (statusline.go).
-func (m *monitor) run(ctx context.Context) {
-	delay := m.updateStats() // initial fetch
-	timer := time.NewTimer(withJitter(delay))
-	defer timer.Stop()
+func (m *monitor) run() {
+	timer := time.NewTimer(withJitter(m.updateStats()))
 	statusLineTicker := time.NewTicker(statusLineCheckInterval)
-	defer statusLineTicker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case <-statusLineTicker.C:
 			m.applyStatusLineUpdate()
+			continue
 		case <-timer.C:
-			delay = m.updateStats()
-			timer.Reset(withJitter(delay))
 		case <-m.refresh:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			delay = m.updateStats()
-			timer.Reset(withJitter(delay))
 		}
+		timer.Reset(withJitter(m.updateStats()))
 	}
 }
 
@@ -185,29 +157,27 @@ func (m *monitor) updateStats() time.Duration {
 	// Stamped before the request, so a status line update written while it is
 	// in flight still counts as newer than this poll.
 	polledAt := time.Now()
-	limits, err := m.client.GetUsageLimits()
-	if errors.Is(err, ErrAuthFailed) {
-		// The cached token was rejected. Drop it and retry once so the token
-		// source re-reads Claude Code's credential (which Claude Code may have
-		// refreshed) before we tell a logged-in user to log in again.
-		m.creds.invalidate()
-		limits, err = m.client.GetUsageLimits()
-	}
+	limits, err := m.profile.fetchUsage()
 	if err != nil {
 		delay := refreshInterval
-		m.consecutiveErrors++
+		// Counted apart: being rate-limited must not use up the grace that
+		// other failures get.
+		var failures int
 		if rl, ok := errors.AsType[*RateLimitError](err); ok {
 			m.consecutiveRateLimits++
+			failures = m.consecutiveRateLimits
 			delay = nextPollDelay(refreshInterval, maxBackoffInterval, m.consecutiveRateLimits, rl.RetryAfter)
 		} else {
 			m.consecutiveRateLimits = 0
+			m.consecutiveErrors++
+			failures = m.consecutiveErrors
 		}
 
-		switch classifyUpdate(err, m.consecutiveErrors, m.haveLimits()) {
+		switch classifyUpdate(err, failures, m.haveLimits()) {
 		case actionShowAuth:
 			m.fail(failAuth, err)
 		case actionKeepStale:
-			m.logf("Transient error (%d/%d): %v", m.consecutiveErrors, maxTransientErrors, err)
+			m.logf("Transient error (%d in a row): %v", failures, err)
 		case actionShowError:
 			if errors.Is(err, ErrTokenExpired) {
 				m.fail(failWaiting, err)

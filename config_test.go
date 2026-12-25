@@ -116,6 +116,7 @@ func TestLoadConfigRefusesUnusableFile(t *testing.T) {
 		`not json`,
 		`{"profiles":["/Users/alice/.claude-work",]}`,
 		`{"profiles":["claude-work"]}`,
+		`{"profiles":"/Users/alice/.claude-work"}`,
 	} {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)

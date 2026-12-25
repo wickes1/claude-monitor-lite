@@ -58,19 +58,6 @@ func parseRetryAfter(h string) time.Duration {
 
 var httpClient = &http.Client{Timeout: requestTimeout}
 
-// ClaudeUsageClient polls the account-scoped usage endpoint Claude Code itself
-// uses behind its /usage view.
-type ClaudeUsageClient struct {
-	url           string
-	tokenProvider func() (string, error)
-}
-
-// NewUsageClient builds a client that authenticates with a token pulled from
-// tokenProvider on every request, so no token is stored here.
-func NewUsageClient(tokenProvider func() (string, error)) *ClaudeUsageClient {
-	return &ClaudeUsageClient{url: usageURL, tokenProvider: tokenProvider}
-}
-
 // UsageLimits holds the parts of the usage response this monitor displays.
 // The endpoint also returns many codename windows that are null on every
 // account observed; they are left out rather than tracked.
@@ -130,10 +117,11 @@ type LimitScopeName struct {
 	DisplayName string `json:"display_name"`
 }
 
-// GetUsageLimits fetches the current usage.
-func (c *ClaudeUsageClient) GetUsageLimits() (*UsageLimits, error) {
+// fetchClaudeUsage polls the account-scoped usage endpoint Claude Code itself
+// uses behind its /usage view.
+func fetchClaudeUsage(url string, token func() (string, error)) (*UsageLimits, error) {
 	var limits UsageLimits
-	if err := getJSON(c.url, c.tokenProvider, map[string]string{"anthropic-beta": oauthBetaHeader}, &limits); err != nil {
+	if err := getJSON(url, token, map[string]string{"anthropic-beta": oauthBetaHeader}, &limits); err != nil {
 		return nil, err
 	}
 	return &limits, nil

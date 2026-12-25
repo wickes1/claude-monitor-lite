@@ -45,16 +45,18 @@ const copilotFreeBody = `{
 	}
 }`
 
-func serveCopilot(t *testing.T, handler http.HandlerFunc) *copilotClient {
+func serveCopilot(t *testing.T, handler http.HandlerFunc) func() (*UsageLimits, error) {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return &copilotClient{url: srv.URL, tokenProvider: func() (string, error) { return "gh-token", nil }}
+	return func() (*UsageLimits, error) {
+		return fetchCopilotUsage(srv.URL, func() (string, error) { return "gh-token", nil })
+	}
 }
 
 func parseCopilot(t *testing.T, body string) *UsageLimits {
 	t.Helper()
-	limits, err := serveCopilot(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(body)) }).GetUsageLimits()
+	limits, err := serveCopilot(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(body)) })()
 	if err != nil {
 		t.Fatalf("expected success, got: %v", err)
 	}
@@ -128,8 +130,8 @@ func TestCopilotAccountName(t *testing.T) {
 // The token goes out as gh gave it, under this monitor's own name. GitHub
 // reports a used-up hourly allowance as 403; read as any other failure it
 // would turn the menu bar to "Error" on an account that is fine.
-func TestCopilotClientStatuses(t *testing.T) {
-	c := serveCopilot(t, func(w http.ResponseWriter, r *http.Request) {
+func TestFetchCopilotUsageStatuses(t *testing.T) {
+	fetch := serveCopilot(t, func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer gh-token" {
 			t.Errorf("Authorization = %q", got)
 		}
@@ -138,7 +140,7 @@ func TestCopilotClientStatuses(t *testing.T) {
 		}
 		w.Write([]byte(copilotFreeBody))
 	})
-	if _, err := c.GetUsageLimits(); err != nil {
+	if _, err := fetch(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -156,7 +158,7 @@ func TestCopilotClientStatuses(t *testing.T) {
 		_, err := serveCopilot(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-RateLimit-Remaining", tc.remaining)
 			w.WriteHeader(tc.status)
-		}).GetUsageLimits()
+		})()
 		var rl *RateLimitError
 		if err == nil || errors.Is(err, ErrAuthFailed) != tc.auth || errors.As(err, &rl) != tc.rateLimited {
 			t.Errorf("%s: err = %v, want auth failure %v, rate limited %v", tc.name, err, tc.auth, tc.rateLimited)

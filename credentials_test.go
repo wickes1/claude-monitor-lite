@@ -2,124 +2,64 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// A fresh, non-expired credential from Claude Code's store is returned as-is.
-func TestToken_FreshCredential_Returned(t *testing.T) {
-	src := &credentialSource{read: func() (*OAuthCredential, error) {
-		return &OAuthCredential{
-			AccessToken: "fresh-token",
-			ExpiresAt:   time.Now().Add(time.Hour).UnixMilli(),
-		}, nil
-	}}
-
-	token, err := src.token()
-	if err != nil {
-		t.Fatalf("expected success, got: %v", err)
+// fakeKeychain puts a security command on the PATH that prints out and exits
+// with code.
+func fakeKeychain(t *testing.T, out string, code int) {
+	t.Helper()
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\nexit %d\n", out, code)
+	if err := os.WriteFile(filepath.Join(dir, "security"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
 	}
-	if token != "fresh-token" {
-		t.Errorf("token = %q, want %q", token, "fresh-token")
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+}
+
+func login(token string, expires time.Time) string {
+	return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d,"scopes":["user:profile"]}}`, token, expires.UnixMilli())
+}
+
+// Every poll must use the login as it is now. Logging in to another account
+// renames the group at once, so a token kept from before would show the old
+// account's numbers under the new one's name.
+func TestTokenFollowsTheLogin(t *testing.T) {
+	inAnHour := time.Now().Add(time.Hour)
+	for _, want := range []string{"first-account", "second-account"} {
+		fakeKeychain(t, login(want, inAnHour), 0)
+		if got, err := newProfile("").token(); err != nil || got != want {
+			t.Errorf("token = %q, %v, want %q", got, err, want)
+		}
 	}
 }
 
 // An expired credential must NOT be refreshed by us — spending Claude Code's
 // refresh grant could rotate its token and force the user to sign back into
-// Claude Code. We report transient and wait for Claude Code to refresh its own
-// token, so the caller keeps last-good data instead of forcing a re-login.
-func TestToken_ExpiredCredential_ReturnsTransient(t *testing.T) {
-	src := &credentialSource{read: func() (*OAuthCredential, error) {
-		return &OAuthCredential{
-			AccessToken: "stale-token",
-			ExpiresAt:   time.Now().Add(-time.Hour).UnixMilli(), // already expired
-		}, nil
-	}}
-
-	_, err := src.token()
-	if !errors.Is(err, ErrTransient) {
-		t.Fatalf("expected ErrTransient (must not spend Claude Code's refresh grant), got: %v", err)
-	}
-	// The menu tells this wait apart from an outage: it is the normal state of
-	// an environment Claude Code is not running in.
-	if !errors.Is(err, ErrTokenExpired) {
-		t.Errorf("expected ErrTokenExpired, got: %v", err)
+// Claude Code. The menu tells this wait apart from an outage: it is the normal
+// state of an environment Claude Code is not running in.
+func TestTokenExpiredWaits(t *testing.T) {
+	fakeKeychain(t, login("stale", time.Now().Add(-time.Hour)), 0)
+	if _, err := newProfile("").token(); !errors.Is(err, ErrTokenExpired) || !errors.Is(err, ErrTransient) {
+		t.Errorf("err = %v, want ErrTokenExpired, and transient", err)
 	}
 }
 
-// After invalidate, the next call must re-read rather than serve a
-// cached token — and, within the cache window, a second call must NOT re-read.
-func TestToken_Invalidate_ForcesReread(t *testing.T) {
-	reads := 0
-	src := &credentialSource{read: func() (*OAuthCredential, error) {
-		reads++
-		return &OAuthCredential{
-			AccessToken: "token",
-			ExpiresAt:   time.Now().Add(time.Hour).UnixMilli(),
-		}, nil
-	}}
-
-	if _, err := src.token(); err != nil {
-		t.Fatalf("first call: expected success, got: %v", err)
+// Only a missing Keychain item means nobody is logged in. Any other failure to
+// read it passes, and must not tell a logged-in user to log in again.
+func TestKeychainFailures(t *testing.T) {
+	fakeKeychain(t, "", keychainItemNotFound)
+	if _, err := newProfile("").token(); err == nil || errors.Is(err, ErrTransient) {
+		t.Errorf("no item: err = %v, want a lasting failure", err)
 	}
-	if reads != 1 {
-		t.Fatalf("reads after first call = %d, want 1", reads)
-	}
-
-	// Within the cache window, a second call must reuse the cache.
-	if _, err := src.token(); err != nil {
-		t.Fatalf("second call: expected success, got: %v", err)
-	}
-	if reads != 1 {
-		t.Fatalf("reads after cached second call = %d, want 1 (cache should have been used)", reads)
-	}
-
-	src.invalidate()
-
-	if _, err := src.token(); err != nil {
-		t.Fatalf("third call: expected success, got: %v", err)
-	}
-	if reads != 2 {
-		t.Fatalf("reads after invalidate = %d, want 2 (must re-read)", reads)
-	}
-}
-
-// When Claude Code's credential store cannot be read at all (not installed,
-// not logged in), the read error itself must propagate so the caller can
-// report why.
-func TestToken_ReadFails_PropagatesReadError(t *testing.T) {
-	wantErr := errors.New("no Claude Code credential found")
-	src := &credentialSource{read: func() (*OAuthCredential, error) {
-		return nil, wantErr
-	}}
-
-	_, err := src.token()
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected the read error to propagate, got: %v", err)
-	}
-}
-
-// A cached credential's own expiry must still be respected — an expired cache
-// entry must not be served, it must fall through to re-reading.
-func TestToken_ExpiredCache_ReReads(t *testing.T) {
-	src := &credentialSource{read: func() (*OAuthCredential, error) {
-		return &OAuthCredential{
-			AccessToken: "new-token",
-			ExpiresAt:   time.Now().Add(time.Hour).UnixMilli(),
-		}, nil
-	}}
-	src.cached = &OAuthCredential{
-		AccessToken: "old-cached-token",
-		ExpiresAt:   time.Now().Add(-time.Hour).UnixMilli(), // expired
-	}
-
-	token, err := src.token()
-	if err != nil {
-		t.Fatalf("expected success, got: %v", err)
-	}
-	if token != "new-token" {
-		t.Errorf("token = %q, want %q (expired cache must not be served)", token, "new-token")
+	fakeKeychain(t, "", 36) // interaction not allowed: the Keychain is locked
+	if _, err := newProfile("").token(); !errors.Is(err, ErrTransient) {
+		t.Errorf("locked Keychain: err = %v, want a transient failure", err)
 	}
 }
 

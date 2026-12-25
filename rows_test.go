@@ -10,7 +10,7 @@ import (
 
 func parseUsage(t *testing.T, body string) *UsageLimits {
 	t.Helper()
-	limits, err := serveBody(t, http.StatusOK, body).GetUsageLimits()
+	limits, err := serveBody(t, http.StatusOK, body)()
 	if err != nil {
 		t.Fatalf("expected success, got: %v", err)
 	}

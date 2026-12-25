@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -42,10 +41,6 @@ var (
 	// once the menu is up it is guarded by displayMu (monitor.go).
 	appConfig Config
 	pidFile   string
-
-	// Context for graceful shutdown
-	appCtx    context.Context
-	appCancel context.CancelFunc
 )
 
 // maxMenuRows is the size of each profile's row pool. Accounts observed so
@@ -225,7 +220,7 @@ func printUsage() {
 	fmt.Println("  claude-monitor-lite add copilot:<login>   The same for another of gh's accounts")
 	fmt.Println("  claude-monitor-lite remove <dir> Stop watching it (\"default\" names ~/.claude; \"copilot\" works too)")
 	fmt.Println("  claude-monitor-lite install      Start automatically at login (LaunchAgent)")
-	fmt.Println("  claude-monitor-lite uninstall    Stop starting automatically at login")
+	fmt.Println("  claude-monitor-lite uninstall    Stop the monitor, and starting it at login")
 	fmt.Println("  claude-monitor-lite statusline install    Live usage from Claude Code's status line")
 	fmt.Println("  claude-monitor-lite statusline uninstall  Restore your original status line")
 	fmt.Println("  claude-monitor-lite version      Show version")
@@ -288,7 +283,12 @@ func handleStatusDisplay() {
 			fmt.Fprintf(os.Stderr, "%v\n\n", err)
 			continue
 		}
-		fmt.Printf("As of %s:\n", formatAsOf(at, time.Now()))
+		now := time.Now()
+		stale := ""
+		if now.Sub(at) > restoreMaxAge {
+			stale = " — not updating; the menu says why"
+		}
+		fmt.Printf("As of %s%s:\n", formatAsOf(at, now), stale)
 		displayUsageStats(title, limits)
 
 		if p.key() != appConfig.MenuBarIndicator.Dir {
@@ -337,14 +337,10 @@ func handleStart() {
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigChan
-		cleanup()
-		os.Exit(0)
+		quit()
 	}()
 
-	systray.Run(onReady, onExit)
-	// On macOS systray calls onExit when the system ends the app, but not after
-	// its own Quit.
-	onExit()
+	systray.Run(onReady, cleanup)
 }
 
 func handleStop() {
@@ -567,17 +563,17 @@ func isRunning() bool {
 	return ok
 }
 
-// createPIDFile writes the daemon PID file. O_EXCL makes creation fail if the
+// createPIDFile writes the daemon PID file. Linking it into place fails if the
 // file already exists, so two daemons racing to start cannot both claim
-// ownership (callers clear stale PID files via readValidPID before reaching here).
+// ownership (callers clear stale PID files via readValidPID before reaching
+// here), and no reader finds it empty and takes it for a stale one.
 func createPIDFile() error {
-	f, err := os.OpenFile(pidFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, pidFilePermissions)
-	if err != nil {
+	own := fmt.Sprintf("%s.%d", pidFile, os.Getpid())
+	if err := os.WriteFile(own, []byte(strconv.Itoa(os.Getpid())), pidFilePermissions); err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.WriteString(strconv.Itoa(os.Getpid()))
-	return err
+	defer os.Remove(own)
+	return os.Link(own, pidFile)
 }
 
 // openLogFile opens the monitor's log for appending.
@@ -603,6 +599,13 @@ func setupDaemonLogging() {
 	log.Printf("claude-monitor-lite %s started (pid %d)", version, os.Getpid())
 }
 
+// quit ends the monitor, from its menu and on a signal alike. systray.Quit
+// would leave the PID file behind: on macOS it skips the exit callback.
+func quit() {
+	cleanup()
+	os.Exit(0)
+}
+
 func cleanup() {
 	if pidFile != "" {
 		if err := os.Remove(pidFile); err != nil && !os.IsNotExist(err) {
@@ -612,9 +615,6 @@ func cleanup() {
 }
 
 func onReady() {
-	// Create context for graceful shutdown
-	appCtx, appCancel = context.WithCancel(context.Background())
-
 	setStatusItemName()
 	systray.SetTooltip("Claude Monitor Lite")
 
@@ -651,23 +651,18 @@ func onReady() {
 	for _, m := range monitors {
 		// A single worker per profile owns its usage fetching, so updateStats
 		// never runs concurrently with itself.
-		go m.run(appCtx)
+		go m.run()
 
 		// One goroutine per row item forwards its clicks — a single static
 		// select cannot cover a pool.
 		for j := range m.rowItems {
-			go func(m *monitor, idx int) {
-				for {
-					select {
-					case <-appCtx.Done():
-						return
-					case <-m.rowItems[idx].ClickedCh:
-						if key, ok := m.rowKeyAt(idx); ok {
-							selectIndicator(Indicator{Dir: m.profile.key(), Key: key})
-						}
+			go func() {
+				for range m.rowItems[j].ClickedCh {
+					if key, ok := m.rowKeyAt(j); ok {
+						selectIndicator(Indicator{Dir: m.profile.key(), Key: key})
 					}
 				}
-			}(m, j)
+			}()
 		}
 	}
 
@@ -675,12 +670,8 @@ func onReady() {
 	go func() {
 		for {
 			select {
-			case <-appCtx.Done():
-				return
 			case <-mQuit.ClickedCh:
-				appCancel()
-				systray.Quit()
-				return
+				quit()
 			case <-mRefresh.ClickedCh:
 				for _, m := range monitors {
 					m.requestRefresh()
@@ -761,11 +752,4 @@ func withJitter(d time.Duration) time.Duration {
 	}
 	delta := (rand.Float64()*2 - 1) * pollJitterFraction * float64(d)
 	return d + time.Duration(delta)
-}
-
-func onExit() {
-	if appCancel != nil {
-		appCancel()
-	}
-	cleanup()
 }

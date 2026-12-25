@@ -153,6 +153,12 @@ func TestCreatePIDFileExclusive(t *testing.T) {
 		t.Fatalf("first createPIDFile failed: %v", err)
 	}
 	if err := createPIDFile(); err == nil {
-		t.Error("second createPIDFile succeeded, want error (O_EXCL must refuse an existing file)")
+		t.Error("second createPIDFile succeeded, want it to refuse an existing file")
+	}
+	if pid, ok := readValidPID(); !ok || pid != os.Getpid() {
+		t.Errorf("readValidPID = %d, %v, want this process", pid, ok)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(pidFile)); len(left) != 1 {
+		t.Errorf("%d files left, want the PID file alone", len(left))
 	}
 }

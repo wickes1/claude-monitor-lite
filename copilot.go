@@ -153,15 +153,9 @@ func (u *copilotUsage) planName() string {
 	return "Copilot"
 }
 
-// copilotClient polls the usage of one Copilot account.
-type copilotClient struct {
-	url           string
-	tokenProvider func() (string, error)
-}
-
-func (c *copilotClient) GetUsageLimits() (*UsageLimits, error) {
+func fetchCopilotUsage(url string, token func() (string, error)) (*UsageLimits, error) {
 	var usage copilotUsage
-	if err := getJSON(c.url, c.tokenProvider, nil, &usage); err != nil {
+	if err := getJSON(url, token, nil, &usage); err != nil {
 		return nil, err
 	}
 	return &UsageLimits{Copilot: &usage}, nil
@@ -192,8 +186,8 @@ func ghToken(login string) (string, error) {
 	if token := strings.TrimSpace(string(out)); err == nil && token != "" {
 		return token, nil
 	}
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("%w: gh did not answer within %s", ErrTransient, requestTimeout)
+	if _, answered := errors.AsType[*exec.ExitError](err); err != nil && (!answered || ctx.Err() != nil) {
+		return "", fmt.Errorf("%w: running gh: %v", ErrTransient, err)
 	}
 	if login == "" {
 		return "", errors.New("the GitHub CLI is not logged in to github.com — run: gh auth login")
@@ -238,8 +232,7 @@ func resolveCopilot(login string) (profile, error) {
 	if err != nil {
 		return profile{}, err
 	}
-	client := &copilotClient{url: copilotUsageURL, tokenProvider: func() (string, error) { return token, nil }}
-	limits, err := client.GetUsageLimits()
+	limits, err := fetchCopilotUsage(copilotUsageURL, func() (string, error) { return token, nil })
 	if err != nil {
 		return profile{}, fmt.Errorf("cannot read Copilot usage: %w", err)
 	}

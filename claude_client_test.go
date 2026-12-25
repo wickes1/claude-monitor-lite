@@ -50,18 +50,18 @@ const idleSeatBody = `{
 	]
 }`
 
-// serveUsage returns a client whose token provider succeeds, pointed at a test
-// server running handler.
-func serveUsage(t *testing.T, handler http.HandlerFunc) *ClaudeUsageClient {
+// serveUsage returns a fetch with a working token from a test server running
+// handler.
+func serveUsage(t *testing.T, handler http.HandlerFunc) func() (*UsageLimits, error) {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c := NewUsageClient(func() (string, error) { return "provider-token", nil })
-	c.url = srv.URL
-	return c
+	return func() (*UsageLimits, error) {
+		return fetchClaudeUsage(srv.URL, func() (string, error) { return "provider-token", nil })
+	}
 }
 
-func serveBody(t *testing.T, status int, body string) *ClaudeUsageClient {
+func serveBody(t *testing.T, status int, body string) func() (*UsageLimits, error) {
 	return serveUsage(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
@@ -71,8 +71,8 @@ func serveBody(t *testing.T, status int, body string) *ClaudeUsageClient {
 // The live response must parse: every limits[] entry with the fields the rows
 // are built from, and the usage credits. Keys this monitor does not read must
 // not break decoding — the endpoint adds fields often.
-func TestGetUsageLimits_LiveShape(t *testing.T) {
-	limits, err := serveBody(t, http.StatusOK, liveShapeBody).GetUsageLimits()
+func TestFetchClaudeUsage_LiveShape(t *testing.T) {
+	limits, err := serveBody(t, http.StatusOK, liveShapeBody)()
 	if err != nil {
 		t.Fatalf("expected success, got: %v", err)
 	}
@@ -96,8 +96,8 @@ func TestGetUsageLimits_LiveShape(t *testing.T) {
 
 // A null resets_at (a window with nothing to reset) must decode to the zero
 // time, which the display treats as "no reset", not as a parse failure.
-func TestGetUsageLimits_NullResetsAt(t *testing.T) {
-	limits, err := serveBody(t, http.StatusOK, idleSeatBody).GetUsageLimits()
+func TestFetchClaudeUsage_NullResetsAt(t *testing.T) {
+	limits, err := serveBody(t, http.StatusOK, idleSeatBody)()
 	if err != nil {
 		t.Fatalf("expected success, got: %v", err)
 	}
@@ -108,14 +108,14 @@ func TestGetUsageLimits_NullResetsAt(t *testing.T) {
 
 // The request must carry the provider's token, the OAuth beta header the
 // endpoint requires, and our own User-Agent (see the comment in
-// GetUsageLimits on why it is never claude-code's).
-func TestGetUsageLimits_SendsHeaders(t *testing.T) {
+// getJSON on why it is never claude-code's).
+func TestFetchClaudeUsage_SendsHeaders(t *testing.T) {
 	var got http.Header
-	c := serveUsage(t, func(w http.ResponseWriter, r *http.Request) {
+	fetch := serveUsage(t, func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Clone()
 		_, _ = w.Write([]byte(`{}`))
 	})
-	if _, err := c.GetUsageLimits(); err != nil {
+	if _, err := fetch(); err != nil {
 		t.Fatalf("expected success, got: %v", err)
 	}
 	if v := got.Get("Authorization"); v != "Bearer provider-token" {
@@ -132,7 +132,7 @@ func TestGetUsageLimits_SendsHeaders(t *testing.T) {
 // Status classification drives the menu bar: 401 asks the user to log in,
 // anything else that is not 200 keeps last-good data (transient), and a
 // non-JSON 200 (edge interstitial, truncated body) is transient too.
-func TestGetUsageLimits_StatusClassification(t *testing.T) {
+func TestFetchClaudeUsage_StatusClassification(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
@@ -146,7 +146,7 @@ func TestGetUsageLimits_StatusClassification(t *testing.T) {
 		{"empty 200 is transient", http.StatusOK, "", ErrTransient},
 	}
 	for _, tc := range cases {
-		_, err := serveBody(t, tc.status, tc.body).GetUsageLimits()
+		_, err := serveBody(t, tc.status, tc.body)()
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
 		}
@@ -159,7 +159,7 @@ func TestGetUsageLimits_StatusClassification(t *testing.T) {
 // A token provider failure (Claude Code not logged in) is an auth failure and
 // must never reach the network; a transient provider failure (token briefly
 // expired) must stay transient so a logged-in user is not told to log in.
-func TestGetUsageLimits_ProviderErrors(t *testing.T) {
+func TestFetchClaudeUsage_ProviderErrors(t *testing.T) {
 	cases := []struct {
 		providerErr error
 		want        error
@@ -171,9 +171,7 @@ func TestGetUsageLimits_ProviderErrors(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Error("no request may be sent when the token provider fails")
 		}))
-		c := NewUsageClient(func() (string, error) { return "", tc.providerErr })
-		c.url = srv.URL
-		_, err := c.GetUsageLimits()
+		_, err := fetchClaudeUsage(srv.URL, func() (string, error) { return "", tc.providerErr })
 		srv.Close()
 		if !errors.Is(err, tc.want) {
 			t.Errorf("provider error %v: got %v, want %v", tc.providerErr, err, tc.want)
@@ -183,15 +181,15 @@ func TestGetUsageLimits_ProviderErrors(t *testing.T) {
 
 // A 429 must come back as a *RateLimitError carrying the parsed Retry-After,
 // so the caller can drive backoff off it — and still count as transient.
-func TestGetUsageLimits_429(t *testing.T) {
+func TestFetchClaudeUsage_429(t *testing.T) {
 	for retryAfter, want := range map[string]time.Duration{"42": 42 * time.Second, "": 0} {
-		c := serveUsage(t, func(w http.ResponseWriter, r *http.Request) {
+		fetch := serveUsage(t, func(w http.ResponseWriter, r *http.Request) {
 			if retryAfter != "" {
 				w.Header().Set("Retry-After", retryAfter)
 			}
 			w.WriteHeader(http.StatusTooManyRequests)
 		})
-		_, err := c.GetUsageLimits()
+		_, err := fetch()
 		var rl *RateLimitError
 		if !errors.As(err, &rl) {
 			t.Fatalf("Retry-After %q: expected *RateLimitError, got %v (%T)", retryAfter, err, err)
