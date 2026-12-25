@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/github/license/wickes1/claude-monitor-lite)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple)
 
-<img src="demo-menubar.png" width="560" alt="The menu: two accounts, each with its 5-hour and weekly limits, and the 5-hour session at 62% in the menu bar">
+<img src="demo-menubar.png" width="640" alt="The menu: two Claude accounts, each limit with its usage at API prices, and a GitHub Copilot account with its AI credits; the menu bar shows the 5-hour session at 62%">
 
 </div>
 
