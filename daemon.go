@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-const (
-	daemonStartupDelay = 100 * time.Millisecond
-)
+// daemonStartupTimeout is how long to wait for the child to claim the PID
+// file. It reads every account's login first, which takes a moment for each.
+const daemonStartupTimeout = 5 * time.Second
 
 // daemonize starts the process in background if not already daemonized
 func daemonize() {
@@ -47,9 +47,14 @@ func daemonize() {
 	fmt.Println("Click the menu bar icon to view usage.")
 	fmt.Println("Quit via the menu bar to stop.")
 
-	// Wait a moment for the child to create its PID file
-	time.Sleep(daemonStartupDelay)
-
-	// Exit the parent process
-	os.Exit(0)
+	// Until the child has its PID file, the next command would take the monitor
+	// for stopped: an add followed at once by a remove would change the config
+	// and leave this child showing the old one.
+	for deadline := time.Now().Add(daemonStartupTimeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if isRunning() {
+			os.Exit(0)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "❌ The monitor did not start; see %s\n", monitorFile(".log"))
+	os.Exit(1)
 }

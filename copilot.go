@@ -198,7 +198,7 @@ func ghToken(login string) (string, error) {
 	if login == "" {
 		return "", errors.New("the GitHub CLI is not logged in to github.com — run: gh auth login")
 	}
-	return "", fmt.Errorf("the GitHub CLI has no github.com login for %s — run: gh auth login", login)
+	return "", fmt.Errorf("the GitHub CLI has no github.com login for %s — check the spelling, capitals included, or run: gh auth login", login)
 }
 
 // findGH locates the GitHub CLI. A monitor started at login has only the
